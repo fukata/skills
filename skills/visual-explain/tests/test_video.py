@@ -105,6 +105,48 @@ class StoryTest(StoryFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "audio"):
             video.load_story(self.path, "recorded")
 
+    def test_overlay_story_inputs_are_checked(self):
+        base = self.root / "元の録画.mp4"
+        base.write_bytes(b"")
+        page = self.root / "表.html"
+        page.write_text("<p>表</p>", encoding="utf-8")
+        good = lambda: {"title": "重ねる", "base": base.name,
+                        "scenes": [{"title": "最初", "start": 0, "end": 3, "narration": [{"text": "解説です。", "at": 1}]},
+                                   {"title": "次", "start": 3, "end": 6}],
+                        "overlays": [{"image": page.name, "start": 0, "end": 6, "x": 0, "y": 0, "width": 100, "height": 50}],
+                        "keep_clear": [{"box": "100:20:0:80", "label": "テロップ"}]}
+        cases = [(("base",), self.image.name, "base は"),
+                 (("scenes", 0, "image"), self.image.name, "overlays に書く"),
+                 (("scenes", 1, "start"), 2, "重ねずに並べる"),
+                 (("scenes", 0, "end"), 0, "end は start"),
+                 (("overlays", 0, "height"), None, "width と height"),
+                 (("overlays", 0, "image"), self.image.name, "HTML の図でだけ"),
+                 (("overlays", 0, "fade"), 3.5, "fade"),
+                 (("overlays", 0, "x"), 1.5, "整数"),
+                 (("overlays", 0, "to"), {"x": 1}, "to.y"),
+                 (("keep_clear", 0, "box"), "100x20", "box")]
+        for keys, value, message in cases:
+            story = good()
+            target = story
+            for key in keys[:-1]:
+                target = target[key]
+            if value is None:
+                del target[keys[-1]]
+            else:
+                target[keys[-1]] = value
+            self.path.write_text(json.dumps(story, ensure_ascii=False), encoding="utf-8")
+            with self.subTest(keys=keys), self.assertRaisesRegex(ValueError, message):
+                video.load_story(self.path, "none")
+        self.path.write_text(json.dumps(good(), ensure_ascii=False), encoding="utf-8")
+        story = video.load_story(self.path, "none")
+        self.assertEqual(story["scenes"][1]["telop"], "次")
+        self.assertEqual(story["keep_clear"][0]["box"], (100, 20, 0, 80))
+        # 場面を並べ替える台本では、文の時刻（at）は使えない。
+        self.story["scenes"][0]["narration"][0]["at"] = 1
+        self.save()
+        with self.assertRaisesRegex(ValueError, "at"):
+            video.load_story(self.path, "none")
+
     def test_recording_scene_inputs_are_checked(self):
         clip = self.root / "録画.webm"
         clip.write_bytes(b"")
@@ -362,6 +404,133 @@ class RenderTest(StoryFixture, unittest.TestCase):
         self.assertIn("図を読み込めない", result.stderr.decode())
         self.assertFalse(out.exists())
         self.assertFalse(list(self.root.glob(".ve-video-*")))
+
+
+class OverlayTest(StoryFixture, unittest.TestCase):
+    """元の録画を切らずに、図と解説を時刻に合わせて重ねる。"""
+
+    @classmethod
+    def setUpClass(cls):
+        RenderTest.setUpClass()
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.root / "元の録画 ' 画面.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x400:rate=15:duration=6",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(self.base)], check=True)
+        self.panel = self.root / "連携の流れ.html"
+        self.panel.write_text('<!doctype html><meta charset="utf-8"><style>body { margin:0 } div { width:200px; height:120px;'
+                              ' background:#ff0000; color:#fff; font-size:16px }</style><div>受注 870</div>', encoding="utf-8")
+        self.chip = self.root / "番号.png"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x804020:size=40x20", "-frames:v", "1",
+                        str(self.chip)], check=True)
+        self.story = {"title": "重ねる試験", "base": self.base.name,
+            "scenes": [{"title": "取得", "start": 0, "end": 3, "narration": [{"text": "受注を取得します。", "at": 1}]},
+                       {"title": "書き戻し", "start": 3, "end": 6, "narration": [{"text": "番号を書き戻します。"}]}],
+            "overlays": [{"image": self.panel.name, "start": 1.02, "end": 4.98, "x": 420, "y": 20, "width": 200, "height": 120},
+                         {"image": self.chip.name, "start": 3, "end": 5, "x": 420, "y": 200, "to": {"x": 420, "y": 300}}],
+            "keep_clear": [{"box": "640:60:0:340", "label": "テロップ"}]}
+
+    def run_script(self, speech="none", extra=()):
+        self.save()
+        out = self.root / "出力 ' フォルダ"
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), str(self.path), "--out", str(out), "--speech", speech, *extra],
+                                capture_output=True, timeout=180)
+        return out, result
+
+    def region(self, movie, at, box):
+        """動画の at 秒の、幅:高さ:左:上 の範囲の画素（RGB）を返す。"""
+        raw = subprocess.check_output(["ffmpeg", "-v", "error", "-ss", str(at), "-i", str(movie), "-frames:v", "1",
+                                       "-vf", "crop=%d:%d:%d:%d,format=rgb24" % box, "-f", "rawvideo", "-"])
+        return [raw[i:i + 3] for i in range(0, len(raw), 3)]
+
+    def frames(self, movie, box):
+        """動画の全フレームの、幅:高さ:左:上 の範囲の画素（RGB）を返す。"""
+        raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(movie), "-vf", "crop=%d:%d:%d:%d,format=rgb24" % box,
+                                       "-f", "rawvideo", "-"])
+        size = box[0] * box[1] * 3
+        return [[raw[j:j + 3] for j in range(i, i + size, 3)] for i in range(0, len(raw), size)]
+
+    def share(self, pixels, test):
+        return sum(1 for p in pixels if test(*p)) / len(pixels)
+
+    def same(self, first, second):
+        return self.share([a + b for a, b in zip(first, second)], lambda *v: max(abs(v[i] - v[i + 3]) for i in range(3)) < 40)
+
+    def test_base_video_is_kept_and_figures_and_narration_follow_its_clock(self):
+        for i, duration in enumerate([0.8, 1.0]):
+            audio = self.root / ("解説 %d.wav" % i)
+            tone(audio, duration)
+            self.story["scenes"][i]["narration"][0]["audio"] = audio.name
+        out, result = self.run_script("recorded")
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        movie = out / "explanation.mp4"
+        data = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(movie)]))
+        streams = {s["codec_type"]: s for s in data["streams"]}
+        # 大きさ・フレームレート・長さは元の録画のまま。
+        self.assertEqual((streams["video"]["width"], streams["video"]["height"], streams["video"]["r_frame_rate"]), (640, 400, "15/1"))
+        self.assertAlmostEqual(float(data["format"]["duration"]), 6, delta=0.1)
+        self.assertEqual(streams["subtitle"]["codec_name"], "mov_text")
+        timing = json.loads((out / "timeline.json").read_text())
+        # 時刻を書いた文はその時刻から、書かない文は場面の始まりから少し置いて読む。
+        self.assertEqual([(c["start"], round(c["end"], 3)) for c in timing["cues"]], [(1.0, 1.8), (3.35, 4.35)])
+        self.assertEqual(timing["base"]["source"], self.base.name)
+        self.assertEqual(timing["overlays"][1]["to"], {"x": 420, "y": 300})
+        decoded = self.root / "decoded.wav"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(movie), "-ac", "1", "-ar", str(video.RATE), str(decoded)], check=True)
+        with wave.open(str(decoded), "rb") as wav:
+            def loudness(at):
+                wav.setpos(round(at * video.RATE))
+                samples = array("h", wav.readframes(round(0.05 * video.RATE)))
+                return math.sqrt(sum(x * x for x in samples) / len(samples))
+            self.assertLess(loudness(0.5), 100)
+            self.assertGreater(loudness(1.4), 1000)
+            self.assertLess(loudness(2.5), 100)
+            self.assertGreater(loudness(3.8), 1000)
+        panel, red = (200, 120, 420, 20), lambda r, g, b: r > 200 and g < 80 and b < 80
+        start, end = (40, 20, 420, 200), (40, 20, 420, 300)
+        covered = lambda at, box: self.same(self.region(movie, at, box), self.region(self.base, at, box)) < 0.2
+        # 表の図（1.02〜4.98 秒）は、その間に始まるフレーム（15 フレーム毎秒の 16〜74 枚目）にだけ出る。前後は元の録画のまま。
+        matches = [self.same(a, b) for a, b in zip(self.frames(movie, panel), self.frames(self.base, panel))]
+        shown = [i for i, m in enumerate(matches) if m < 0.9]
+        self.assertTrue(all(m > 0.98 for i, m in enumerate(matches) if i not in shown))
+        self.assertEqual((shown[0], shown[-1], len(shown)), (16, 74, 59))
+        self.assertGreater(self.share(self.region(movie, 2, panel), red), 0.9)
+        # 番号の図は、表示している間に始点から終点へ動く。
+        self.assertEqual([covered(3.05, start), covered(3.05, end)], [True, False])
+        # -ss は指定した時刻以降の最初のフレームを返す（4.9 秒 → 4.933 秒のフレーム。図は 5 秒の直前まで）。
+        self.assertEqual([covered(4.9, start), covered(4.9, end)], [False, True])
+        self.assertEqual([covered(5.5, start), covered(5.5, end)], [False, False])
+        # 図の無い所は元の録画のまま。
+        for at in (0.5, 2, 4):
+            self.assertGreater(self.same(self.region(movie, at, (400, 340, 0, 0)), self.region(self.base, at, (400, 340, 0, 0))), 0.98)
+        self.assertEqual(len(list((out / "frames").glob("*.png"))), 2)
+        self.assertIn("元の録画", (out / "explanation.html").read_text())
+        self.assertFalse(list(out.glob("*.wav")) or (out / "overlays").exists())
+
+    def test_problems_are_found_before_output(self):
+        cases = [
+            ("収まらない", lambda s: s["scenes"][0]["narration"][0].update(seconds=2.5), "none", ()),
+            ("前の文と重なる", lambda s: s["scenes"][0]["narration"].append({"text": "続きです。", "at": 1.5}), "none", ()),
+            ("隠さない領域「テロップ」", lambda s: s["overlays"][1].update(to={"x": 420, "y": 330}), "none", ()),
+            ("より小さい", lambda s: self.panel.write_text('<p style="font-size:4px;margin:0">小さい字</p>', encoding="utf-8"), "none", ()),
+            ("からはみ出す", lambda s: self.panel.write_text('<div style="width:300px;height:10px"></div>', encoding="utf-8"), "none", ()),
+            ("録画（640×400）からはみ出す", lambda s: s["overlays"][0].update(x=500), "none", ()),
+            ("録画の長さ", lambda s: s["scenes"][1].update(end=9), "none", ()),
+            ("--burn-captions", lambda s: None, "none", ("--burn-captions",)),
+        ]
+        original = self.panel.read_text(encoding="utf-8")
+        for message, change, speech, extra in cases:
+            story = json.loads(json.dumps(self.story))
+            self.panel.write_text(original, encoding="utf-8")
+            change(self.story)
+            out, result = self.run_script(speech, extra)
+            with self.subTest(message=message):
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr.decode())
+                self.assertFalse(out.exists())
+                self.assertFalse(list(self.root.glob(".ve-video-*")))
+            self.story = story
 
 
 class AutoSpeechTest(StoryFixture, unittest.TestCase):
