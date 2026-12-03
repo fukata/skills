@@ -83,7 +83,24 @@ def parse_box(value, label):
     return tuple(int(v) for v in match.groups())
 
 
-def load_narration(base, narration, speech, timed=False):
+def load_readings(data):
+    """台本全体で使う読みの辞書（語 → 読み）を読む。文ごとの reading は文全体を書き直すので、1 語を直すには向かない。"""
+    readings = data.get("readings", {})
+    if not isinstance(readings, dict) or len(readings) > 200:
+        raise ValueError("readings は「語: 読み」のオブジェクトにする（200 語まで）")
+    return {text(word, "readings の語", 30): text(reading, "readings の「%s」の読み" % word, 60)
+            for word, reading in readings.items()}
+
+
+def apply_readings(sentence, readings):
+    """文の中の辞書の語を読みに置き換える。長い語を先に当て、置き換えた読みを置き換え直さない。"""
+    if not readings:
+        return sentence
+    pattern = "|".join(re.escape(word) for word in sorted(readings, key=len, reverse=True))
+    return re.sub(pattern, lambda match: readings[match.group(0)], sentence)
+
+
+def load_narration(base, narration, speech, timed=False, readings=None):
     if not isinstance(narration, list) or len(narration) > 100:
         raise ValueError("narration は文ごとの配列にする（100 文まで）")
     for cue in narration:
@@ -92,6 +109,9 @@ def load_narration(base, narration, speech, timed=False):
         cue["text"] = text(cue.get("text"), "narration の text", 100)
         if "reading" in cue:
             cue["reading"] = text(cue["reading"], "narration の reading", 200)
+        elif apply_readings(cue["text"], readings) != cue["text"]:
+            # 文ごとの reading が無い文にだけ、台本全体の readings を当てる。
+            cue["reading"] = text(apply_readings(cue["text"], readings), "readings を当てた「%s」の読み" % cue["text"][:20], 200)
         cue["seconds"] = number(cue.get("seconds", max(2, len(cue["text"]) / 6)), "文の seconds")
         if "at" in cue:
             if not timed:
@@ -111,8 +131,9 @@ def load_story(path, speech):
     if not isinstance(data, dict):
         raise ValueError("台本は JSON のオブジェクトにする")
     title = text(data.get("title"), "title", 80)
+    readings = load_readings(data)
     if "base" in data:
-        return load_overlay_story(path, data, title, speech)
+        return load_overlay_story(path, data, title, speech, readings)
     scenes = data.get("scenes")
     if not isinstance(scenes, list) or not 1 <= len(scenes) <= 100:
         raise ValueError("scenes は 1〜100 場面の配列にする")
@@ -130,13 +151,13 @@ def load_story(path, speech):
         else:
             load_clip(path.parent, scene, i)
         scene["seconds"] = number(scene.get("seconds", 1), "場面の seconds")
-        scene["narration"] = load_narration(path.parent, scene.get("narration", []), speech)
+        scene["narration"] = load_narration(path.parent, scene.get("narration", []), speech, readings=readings)
     if speech not in {"none", "auto"} and not any(s["narration"] for s in scenes):
         raise ValueError("音声付き動画には narration が必要")
     return {"title": title, "scenes": scenes}
 
 
-def load_overlay_story(path, data, title, speech):
+def load_overlay_story(path, data, title, speech, readings):
     """元の録画（base）を切らずに使い、図と解説を録画の時刻に合わせて重ねる台本を読む。"""
     base = local_file(path.parent, data.get("base"), "base")
     if base.suffix.lower() not in VIDEO_TYPES:
@@ -159,7 +180,7 @@ def load_overlay_story(path, data, title, speech):
         if scene["start"] < previous - 1e-6:
             raise ValueError("場面 %d の start が前の場面の end より前にある。場面は時刻の順に、重ねずに並べる" % i)
         previous = scene["end"]
-        scene["narration"] = load_narration(path.parent, scene.get("narration", []), speech, timed=True)
+        scene["narration"] = load_narration(path.parent, scene.get("narration", []), speech, timed=True, readings=readings)
     overlays = data.get("overlays", [])
     if not isinstance(overlays, list) or len(overlays) > 300:
         raise ValueError("overlays は図の配列にする（300 枚まで）")
@@ -189,6 +210,7 @@ def load_overlay(base, item, i):
     if not isinstance(item, dict):
         raise ValueError("%s はオブジェクトにする" % label)
     item["image"] = local_file(base, item.get("image"), label + " の image")
+    label = "overlays の %d 番目（%s）" % (i, item["image"].name)
     kind = item["image"].suffix.lower()
     if kind not in OVERLAY_TYPES:
         raise ValueError("%s の image は PNG・JPEG・WebP・SVG・HTML にする" % label)
@@ -205,13 +227,27 @@ def load_overlay(base, item, i):
             raise ValueError("%s は HTML なので width と height を指定する" % label)
     elif "height" in item:
         raise ValueError("%s の height は HTML の図でだけ指定する（画像の高さは width と縦横比で決まる）" % label)
-    item["fade"] = number(item.get("fade", 0), label + " の fade", 0, 2)
-    if item["fade"] * 2 > item["end"] - item["start"]:
-        raise ValueError("%s の fade は、表示する時間の半分以下にする" % label)
+    item["fade"] = load_fade(item.get("fade", 0), label, item["end"] - item["start"])
     if "to" in item:
         if not isinstance(item["to"], dict):
             raise ValueError("%s の to は移動先の {\"x\", \"y\"} にする" % label)
         item["to"] = {key: pixels(item["to"].get(key), "%s の to.%s" % (label, key)) for key in ("x", "y")}
+
+
+def load_fade(value, label, shown):
+    """出入りのフェードの秒数を {"in", "out"} で返す。数なら入りと出の両方に、{"in"}・{"out"} なら片方だけにかける。
+    状態ごとに図を切り替えるとき、両方にかけると継ぎ目で図が薄くなるので、最初の図は入りだけ・最後の図は出だけにする。"""
+    if isinstance(value, dict):
+        if not value or set(value) - {"in", "out"}:
+            raise ValueError("%s の fade は秒数か {\"in\": 秒, \"out\": 秒} にする" % label)
+        fade = {key: number(value.get(key, 0), "%s の fade.%s" % (label, key), 0, 2) for key in ("in", "out")}
+    else:
+        seconds = number(value, label + " の fade", 0, 2)
+        fade = {"in": seconds, "out": seconds}
+    # 時刻を 0.05 秒刻みで書いても引き算の誤差（16.7 - 16.1 = 0.5999…）で弾かないよう、ミリ秒に丸めて比べる。
+    if round((fade["in"] + fade["out"]) * 1000) > round(shown * 1000):
+        raise ValueError("%s の fade（入り %.2f 秒・出 %.2f 秒）が、表示する %.2f 秒より長い" % (label, fade["in"], fade["out"], shown))
+    return fade
 
 
 def load_clip(base, scene, i):
@@ -315,8 +351,20 @@ OVERLAY_CHECK = """addEventListener('load', async () => {
    const view = doc.defaultView;
    for (const img of doc.images) if (!img.complete || !img.naturalWidth) errors.push('画像を読み込めない: ' + img.getAttribute('src'));
    const root = doc.scrollingElement || doc.documentElement;
-   if (root.scrollWidth > size[0] + 1 || root.scrollHeight > size[1] + 1)
-    errors.push('内容（' + root.scrollWidth + '×' + root.scrollHeight + '）が width×height（' + size.join('×') + '）からはみ出す');
+   if (root.scrollWidth > size[0] + 1 || root.scrollHeight > size[1] + 1) {
+    // はみ出した要素のうち、親ははみ出していない外側のものを名指しする（中身が全部並ぶと、どれを直すか分からない）。
+    const over = new Set(), names = [];
+    for (const node of doc.body.querySelectorAll('*')) {
+     const r = node.getBoundingClientRect();
+     if (r.right <= size[0] + 1 && r.bottom <= size[1] + 1) continue;
+     over.add(node);
+     if (node.parentElement && over.has(node.parentElement)) continue;
+     names.push(node.tagName.toLowerCase() + (node.id ? '#' + node.id : '') + [...node.classList].slice(0, 2).map(c => '.' + c).join('')
+                + '（右端 ' + Math.round(r.right) + '・下端 ' + Math.round(r.bottom) + '）');
+    }
+    errors.push('内容（' + root.scrollWidth + '×' + root.scrollHeight + '）が width×height（' + size.join('×') + '）からはみ出す'
+                + (names.length ? ': ' + names.slice(0, 3).join('、') : ''));
+   }
    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT), small = new Set(), clipped = new Set();
    while (walker.nextNode()) {
     const value = walker.currentNode.textContent.trim(), parent = walker.currentNode.parentElement;
@@ -358,50 +406,66 @@ def overlay_page(item, base, work):
 
 
 def render_overlays(chrome, story, args, work):
-    """重ねる図を透明な PNG にし、録画からはみ出さないか、隠さない領域に重ならないかを確かめる。"""
-    base, folder, rendered = story["base"], work / "overlays", {}
-    folder.mkdir()
+    """重ねる図を透明な PNG にし、録画からはみ出さないか、隠さない領域に重ならないかを確かめる。
+    不備は 1 件目で止めずにまとめて出す（同じ不備の図が何枚もあると、1 枚ずつ直して作り直すことになる）。"""
+    rendered, problems = {}, []
+    (work / "overlays").mkdir()
     for i, item in enumerate(story["overlays"], 1):
-        label = "overlays の %d 番目（%s）" % (i, item["image"].name)
-        key = (item["image"], item.get("width"), item.get("height"))
-        if key not in rendered:
-            page, window = overlay_page(item, base, work)
-            shot = folder / ("%03d-full.png" % i)
-            # 図の中の参照で、外部へ通信しない。
-            result = run(chrome + ["--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-                                   "--allow-file-access-from-files", "--force-device-scale-factor=1",
-                                   "--host-resolver-rules=MAP * ~NOTFOUND", "--default-background-color=00000000",
-                                   "--user-data-dir=" + str(work / "profile"), "--window-size=%d,%d" % window,
-                                   "--virtual-time-budget=1500", "--screenshot=" + str(shot), "--dump-dom", page.as_uri()])
-            match = re.search(r'<pre id="report"[^>]*>(.*?)</pre>', result.decode("utf-8", "replace"), re.S)
-            if not match or not shot.is_file():
-                raise ValueError("%s の画像と表示検査の結果を取り出せなかった" % label)
-            report = json.loads(html.unescape(match.group(1)))
-            if report["errors"]:
-                raise ValueError("%s: %s" % (label, "、".join(report["errors"])))
-            width, height = report["size"]
-            if width < 2 or height < 2 or width > window[0] or height > window[1]:
-                raise ValueError("%s（%d×%d）が録画（%d×%d）に収まらない" % (label, width, height, base["width"], base["height"]))
-            target = folder / ("%03d.png" % i)
-            run([args.ffmpeg, "-v", "error", "-nostdin", "-y", "-i", shot, "-vf", "crop=%d:%d:0:0,format=rgba" % (width, height),
-                 "-frames:v", "1", target], timeout=60)
-            shot.unlink()
-            rendered[key] = (target, width, height)
-        item["file"], item["width"], item["height"] = rendered[key]
-        stops = [(item["x"], item["y"])] + ([(item["to"]["x"], item["to"]["y"])] if "to" in item else [])
-        for x, y in stops:
-            if x + item["width"] > base["width"] or y + item["height"] > base["height"]:
-                raise ValueError("%s（%d×%d）を (%d, %d) に置くと録画（%d×%d）からはみ出す" % (
-                    label, item["width"], item["height"], x, y, base["width"], base["height"]))
-        # 動く図は、通り道（始点と終点を囲む範囲）全体で調べる。
-        left, top = min(x for x, _ in stops), min(y for _, y in stops)
-        right, bottom = max(x for x, _ in stops) + item["width"], max(y for _, y in stops) + item["height"]
-        for region in story["keep_clear"]:
-            width, height, x, y = region["box"]
-            if (left < x + width and x < right and top < y + height and y < bottom
-                    and item["start"] < region["end"] and region["start"] < item["end"]):
-                raise ValueError("%s を %.2f〜%.2f 秒に置くと、隠さない領域「%s」（%.2f〜%.2f 秒）に重なる" % (
-                    label, item["start"], item["end"], region["label"], region["start"], region["end"]))
+        try:
+            check_overlay(chrome, story, args, work, rendered, i, item)
+        except ValueError as exc:
+            problems.append(str(exc))
+    if problems:
+        raise ValueError("図の不備が %d 件ある（すべて直してから作り直す）:\n- %s%s" % (
+            len(problems), "\n- ".join(problems[:20]), "\n（ほか %d 件）" % (len(problems) - 20) if len(problems) > 20 else ""))
+
+
+def check_overlay(chrome, story, args, work, rendered, i, item):
+    """図を 1 枚描き、録画からのはみ出しと隠さない領域との重なりを確かめる。同じ図・大きさの描画は使い回す。"""
+    base, folder = story["base"], work / "overlays"
+    label = "overlays の %d 番目（%s）" % (i, item["image"].name)
+    key = (item["image"], item.get("width"), item.get("height"))
+    if key in rendered and rendered[key] is None:
+        return  # 同じ図の描画の不備は、最初の項目で出している。
+    if key not in rendered:
+        rendered[key] = None
+        page, window = overlay_page(item, base, work)
+        shot = folder / ("%03d-full.png" % i)
+        # 図の中の参照で、外部へ通信しない。
+        result = run(chrome + ["--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+                               "--allow-file-access-from-files", "--force-device-scale-factor=1",
+                               "--host-resolver-rules=MAP * ~NOTFOUND", "--default-background-color=00000000",
+                               "--user-data-dir=" + str(work / "profile"), "--window-size=%d,%d" % window,
+                               "--virtual-time-budget=1500", "--screenshot=" + str(shot), "--dump-dom", page.as_uri()])
+        match = re.search(r'<pre id="report"[^>]*>(.*?)</pre>', result.decode("utf-8", "replace"), re.S)
+        if not match or not shot.is_file():
+            raise ValueError("%s の画像と表示検査の結果を取り出せなかった" % label)
+        report = json.loads(html.unescape(match.group(1)))
+        if report["errors"]:
+            raise ValueError("%s: %s" % (label, "、".join(report["errors"])))
+        width, height = report["size"]
+        if width < 2 or height < 2 or width > window[0] or height > window[1]:
+            raise ValueError("%s（%d×%d）が録画（%d×%d）に収まらない" % (label, width, height, base["width"], base["height"]))
+        target = folder / ("%03d.png" % i)
+        run([args.ffmpeg, "-v", "error", "-nostdin", "-y", "-i", shot, "-vf", "crop=%d:%d:0:0,format=rgba" % (width, height),
+             "-frames:v", "1", target], timeout=60)
+        shot.unlink()
+        rendered[key] = (target, width, height)
+    item["file"], item["width"], item["height"] = rendered[key]
+    stops = [(item["x"], item["y"])] + ([(item["to"]["x"], item["to"]["y"])] if "to" in item else [])
+    for x, y in stops:
+        if x + item["width"] > base["width"] or y + item["height"] > base["height"]:
+            raise ValueError("%s（%d×%d）を (%d, %d) に置くと録画（%d×%d）からはみ出す" % (
+                label, item["width"], item["height"], x, y, base["width"], base["height"]))
+    # 動く図は、通り道（始点と終点を囲む範囲）全体で調べる。
+    left, top = min(x for x, _ in stops), min(y for _, y in stops)
+    right, bottom = max(x for x, _ in stops) + item["width"], max(y for _, y in stops) + item["height"]
+    for region in story["keep_clear"]:
+        width, height, x, y = region["box"]
+        if (left < x + width and x < right and top < y + height and y < bottom
+                and item["start"] < region["end"] and region["start"] < item["end"]):
+            raise ValueError("%s を %.2f〜%.2f 秒に置くと、隠さない領域「%s」（%.2f〜%.2f 秒）に重なる" % (
+                label, item["start"], item["end"], region["label"], region["start"], region["end"]))
 
 
 def make_overlay_audio(story, args, work):
@@ -478,9 +542,10 @@ def encode_overlay(story, cues, args, work):
         shown = max(1, after - first)
         chain = "[%d:v]format=rgba,loop=loop=-1:size=1,trim=end_frame=%d,settb=AVTB,setpts=(N+%d)/(%s*TB)" % (
             i, shown + 1, first, rate)
-        if item["fade"]:
-            chain += ",fade=t=in:st=%.6f:d=%.6f:alpha=1,fade=t=out:st=%.6f:d=%.6f:alpha=1" % (
-                item["start"], item["fade"], item["end"] - item["fade"], item["fade"])
+        if item["fade"]["in"]:
+            chain += ",fade=t=in:st=%.6f:d=%.6f:alpha=1" % (item["start"], item["fade"]["in"])
+        if item["fade"]["out"]:
+            chain += ",fade=t=out:st=%.6f:d=%.6f:alpha=1" % (item["end"] - item["fade"]["out"], item["fade"]["out"])
         chain += ",fade=t=out:st=%.6f:d=%.6f:alpha=1" % ((first + shown - 0.5) / fps, 0.25 / fps)
         target = item.get("to", {"x": item["x"], "y": item["y"]})
         graph.append("%s[o%d]" % (chain, i))
@@ -924,11 +989,27 @@ video { width:100%%; height:auto; background:#101d30; border-radius:12px }
         ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def report_check(story, timeline, cues, args):
+    """--check の結果として、文ごとの時刻・長さ・VOICEVOX の読みを表示する。重ねる台本では場面の終わりまでの余りも出す。"""
+    for cue in cues:
+        scene = timeline[cue["scene"] - 1]
+        rest = "、場面の終わりまで %.2f 秒" % (scene["end"] - cue["end"]) if "base" in story else ""
+        print("場面 %d「%s」%.2f〜%.2f 秒（%.2f 秒%s）: %s" % (
+            cue["scene"], scene["title"], cue["start"], cue["end"], cue["end"] - cue["start"], rest, cue["text"]), flush=True)
+        if cue.get("kana"):
+            print("  読み（VOICEVOX）: %s" % cue["kana"], flush=True)
+    figures = "、図 %d 枚" % len(story["overlays"]) if "base" in story else ""
+    print("検査完了: 動画は作っていない（文 %d 件%s、音声: %s）" % (len(cues), figures, args.speech), flush=True)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("story", type=Path, help="台本 JSON。画像・録画・音声の相対パスはこのファイルを基準にする。"
                         "base を書くと、元の録画を切らずに図と解説を重ねる")
-    parser.add_argument("--out", type=Path, required=True, help="新しく作る出力フォルダ（既存のフォルダは上書きしない）")
+    parser.add_argument("--out", type=Path, help="新しく作る出力フォルダ（既存のフォルダは上書きしない。--check では使わない）")
+    parser.add_argument("--check", action="store_true", help="動画を作らずに、台本・図・音声を検査し、文ごとの時刻と"
+                        "VOICEVOX の読みを表示して終わる（出力フォルダは作らない）")
     parser.add_argument("--speech", choices=("auto", "none", "open-jtalk", "voicevox", "recorded"), default="auto",
                         help="既定 auto: VOICEVOX → Open JTalk → 無音の順で自動選択")
     parser.add_argument("--voicevox-url", default="http://127.0.0.1:50021", help="ローカルの VOICEVOX エンジン")
@@ -952,9 +1033,14 @@ def main():
         number(args.speech_timeout, "--speech-timeout", 0.1, 3600)
         if not re.fullmatch(r"[^,\r\n]+", args.font):
             raise ValueError("--font に改行やカンマは使えない")
-        args.out = args.out.absolute()
-        if args.out.exists():
-            raise ValueError("出力先は既に存在する。別の --out を指定する: %s" % args.out)
+        if args.check:
+            args.out = None
+        elif args.out is None:
+            raise ValueError("--out に新しく作る出力フォルダを指定する（--check では要らない）")
+        else:
+            args.out = args.out.absolute()
+            if args.out.exists():
+                raise ValueError("出力先は既に存在する。別の --out を指定する: %s" % args.out)
         story = load_story(args.story.resolve(), args.speech)
         overlay = "base" in story
         if overlay and args.burn_captions:
@@ -979,14 +1065,17 @@ def main():
             print("注意: 録画の場面（video）が無い。動く機能・画面の説明なら、冒頭に機能の全体が分かる"
                   "実際の操作の録画を置く（references/video.md の「冒頭のデモ」）", flush=True)
         chrome = browser(args.chrome)
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".ve-video-", dir=args.out.parent) as folder:
+        if not args.check:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".ve-video-", dir=None if args.check else args.out.parent) as folder:
             work = Path(folder)
             (work / "frames").mkdir()
             if overlay:
                 # 図の不備（はみ出し・小さい文字・隠さない領域との重なり）を、音声の準備より先に見つける。
                 render_overlays(chrome, story, args, work)
                 timeline, cues = choose_audio(story, args, work, prepare_voicevox, make_overlay_audio)
+                if args.check:
+                    return report_check(story, timeline, cues, args)
                 write_subtitles(cues, work)
                 encode_overlay(story, cues, args, work)
                 overlay_frames(args, timeline, work)
@@ -998,6 +1087,8 @@ def main():
                     render_frame(chrome, scene, i, len(story["scenes"]), work)
                 # 話者名（VOICEVOX のクレジット）は画面に出さず、再生ページ・解説原稿・MP4 のメタデータに残す。
                 timeline, cues = choose_audio(story, args, work, prepare_voicevox, make_audio)
+                if args.check:
+                    return report_check(story, timeline, cues, args)
                 write_subtitles(cues, work)
                 encode(story, timeline, cues, args, work)
             write_page(story, timeline, cues, args, work)
