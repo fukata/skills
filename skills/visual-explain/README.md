@@ -6,7 +6,7 @@
 - 質問への回答でも、複数の事象の関係を問う質問や長くなる回答には、文章の回答に資料を添えます。
 - 配信したページからは追加の質問ができ、配信しているマシンのエージェントが答えます。説明不足なら本文も直します。
 - エージェントの質問（Claude Code の AskUserQuestion、Codex の request_user_input、OpenCode の question）にも、資料のページで答えられます。
-- 説明動画を頼むと、図やスクショに要点のテロップ・全文字幕を添えた MP4 と再生ページを作ります。日本語の音声解説も付けられます。動く機能の説明では、冒頭に実際の操作の録画で、機能の全体が分かるデモを入れます。
+- 説明動画を頼むと、図やスクショに要点のテロップ・全文字幕を添えた MP4 と再生ページを作ります。日本語の音声解説も付けられます。動く機能の説明では、冒頭に実際の操作の録画で、機能の全体が分かるデモを入れます。完成した録画に、図とナレーションを重ねることもできます（長さ・テロップは元のまま）。
 
 ## 導入
 
@@ -34,7 +34,7 @@ npx skills remove -g visual-explain
 - **Python 3**（必須）。配信サーバー・検査スクリプト・hook は標準ライブラリだけで動きます。
 - **ヘッドレス Chrome**（任意）。検査スクリプトが、図の文字のはみ出し・狭い幅・印刷での欠けを測ります。配信したページの「PDF をダウンロード」も、これで PDF を作ります。無ければその検査だけ飛ばします（`npx playwright install chromium-headless-shell` などで入ります）。chrome-headless-shell、通常の Chrome・Chromium の順に探し、起動してページを取り出せた最初のものを使います（`--chrome` か環境変数 `VISUAL_EXPLAIN_CHROME` で指定もできます）。
 - **Tailscale**（任意）。別の端末から資料を開くときの経路の一つです。無ければ SSH ポート転送で開けます。
-- **FFmpeg と日本語フォント**（動画作成時）。動画ではヘッドレス Chrome も必須です。録画の場面を使うときは ffprobe（FFmpeg に同梱）も使います。日本語の合成音声には **ローカルの VOICEVOX エンジン**、または **Open JTalk・UTF-8 辞書・HTS 音声モデル**を使います。通常の HTML 資料の作成にはこれらの動画用依存は不要です。
+- **FFmpeg と日本語フォント**（動画作成時）。動画ではヘッドレス Chrome も必須です。録画の場面と、録画に重ねる台本では ffprobe（FFmpeg に同梱）も使います。日本語の合成音声には **ローカルの VOICEVOX エンジン**、または **Open JTalk・UTF-8 辞書・HTS 音声モデル**を使います。通常の HTML 資料の作成にはこれらの動画用依存は不要です。
 
 ## 使い方
 
@@ -84,6 +84,8 @@ python3 scripts/make-video.py assets/video-example/story.json --out /tmp/visual-
 VOICEVOX のエディターかエンジンが起動していれば、`--speech voicevox --voicevox-speaker 11` で玄野武宏・ノーマルの声を利用できます。接続先は既定で `http://127.0.0.1:50021` です。
 
 字幕は既定で切替式です。`--burn-captions` を付けると MP4 に焼き込みます。`--speech recorded` で文ごとの提供音声も使えます。自動選択でも全ての文に `audio` があれば、その提供音声を優先します。読み仮名や区切りを調整する場合は台本の `reading` に指定し、字幕と分けられます。Open JTalk の発音が異常に長くなる合成は検査し、自動選択では無音動画へ切り替えます。出力先は新しいフォルダを指定し、既存のものは上書きしません。
+
+完成した録画を切らずに図と解説を重ねるときは、台本に元の録画（`base`）・重ねる図（`overlays`）・隠さない領域（`keep_clear`）を書きます。図は HTML でも書け、文字の大きさ・はみ出し・隠さない領域との重なり・解説が場面に収まるかを、動画を作る前に検査します。
 
 台本の形式・依存の導入例・確認方法は [references/video.md](references/video.md)。通常の HTML 資料を作るときは動画を自動生成しません。
 
@@ -177,7 +179,7 @@ visual-explain-<topic>/
 bash skills/visual-explain/tests/run.sh
 ```
 
-python3 と git が必須です。claude・codex・opencode は代役（`tests/fixtures/fake_claude.py`・`fake_codex.py`・`fake_opencode.py`）を使います。受け箱の登録（`tests/setup.test.sh`）は一時的な HOME で行い、OpenCode の設定フォルダは `OPENCODE_CONFIG_DIR` を一時フォルダに向けます。ヘッドレス Chrome があれば、ブラウザでの検査とページの表示も確かめます。FFmpeg・ffprobe もあれば実際に短い動画を出力し、音声・字幕・場面の同期と、録画の場面の早送り・最後の画面の保持を検査します。読み上げには代役を使い、外部サービスには接続しません。ブラウザを使うテストは図の文字幅を測るので、日本語フォントが入っていないと失敗します。
+python3 と git が必須です。claude・codex・opencode は代役（`tests/fixtures/fake_claude.py`・`fake_codex.py`・`fake_opencode.py`）を使います。受け箱の登録（`tests/setup.test.sh`）は一時的な HOME で行い、OpenCode の設定フォルダは `OPENCODE_CONFIG_DIR` を一時フォルダに向けます。ヘッドレス Chrome があれば、ブラウザでの検査とページの表示も確かめます。FFmpeg・ffprobe もあれば実際に短い動画を出力し、音声・字幕・場面の同期と、録画の場面の早送り・最後の画面の保持、録画に重ねた図の時刻・位置・動きと、元の映像が変わらないことを検査します。読み上げには代役を使い、外部サービスには接続しません。ブラウザを使うテストは図の文字幅を測るので、日本語フォントが入っていないと失敗します。
 
 ## ライセンス
 
