@@ -122,6 +122,8 @@ class StoryTest(StoryFixture, unittest.TestCase):
                  (("overlays", 0, "height"), None, "width と height"),
                  (("overlays", 0, "image"), self.image.name, "HTML の図でだけ"),
                  (("overlays", 0, "fade"), 3.5, "fade"),
+                 (("overlays", 0, "fade"), {"in": 0.3, "side": 1}, "fade は秒数か"),
+                 (("overlays", 0, "fade"), {"out": 4}, "fade.out"),
                  (("overlays", 0, "x"), 1.5, "整数"),
                  (("overlays", 0, "to"), {"x": 1}, "to.y"),
                  (("keep_clear", 0, "box"), "100x20", "box")]
@@ -141,6 +143,31 @@ class StoryTest(StoryFixture, unittest.TestCase):
         story = video.load_story(self.path, "none")
         self.assertEqual(story["scenes"][1]["telop"], "次")
         self.assertEqual(story["keep_clear"][0]["box"], (100, 20, 0, 80))
+        self.assertEqual(story["overlays"][0]["fade"], {"in": 0, "out": 0})
+        # 0.05 秒刻みの時刻の引き算の誤差（16.7 - 16.1 = 0.5999…）では弾かない。入りと出の合計が表示時間を超えれば止める。
+        for fade, accepted in ((0.3, True), ({"in": 0.6}, True), ({"in": 0.3, "out": 0.31}, False)):
+            story = good()
+            story["overlays"][0].update(start=16.1, end=16.7, fade=fade)
+            self.path.write_text(json.dumps(story, ensure_ascii=False), encoding="utf-8")
+            with self.subTest(fade=fade):
+                if accepted:
+                    video.load_story(self.path, "none")
+                else:
+                    with self.assertRaisesRegex(ValueError, r"表.html.*fade（入り 0.30 秒・出 0.31 秒）が、表示する 0.60 秒より長い"):
+                        video.load_story(self.path, "none")
+        # 台本全体の読みの辞書は、文ごとの reading が無い文にだけ、長い語から当てる。
+        story = good()
+        story["readings"] = {"採番": "さいばん", "自動採番": "じどうさいばん", "番号": "ばんごう"}
+        story["scenes"][0]["narration"] = [{"text": "番号を自動採番し、採番した番号を書き戻します。"},
+                                           {"text": "採番します。", "reading": "とばんします。"}, {"text": "取得します。"}]
+        self.path.write_text(json.dumps(story, ensure_ascii=False), encoding="utf-8")
+        cues = video.load_story(self.path, "none")["scenes"][0]["narration"]
+        self.assertEqual([c.get("reading") for c in cues],
+                         ["ばんごうをじどうさいばんし、さいばんしたばんごうを書き戻します。", "とばんします。", None])
+        story["readings"] = ["採番"]
+        self.path.write_text(json.dumps(story, ensure_ascii=False), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "readings は"):
+            video.load_story(self.path, "none")
         # 場面を並べ替える台本では、文の時刻（at）は使えない。
         self.story["scenes"][0]["narration"][0]["at"] = 1
         self.save()
@@ -234,11 +261,14 @@ class StoryTest(StoryFixture, unittest.TestCase):
         video.prepare_voicevox(args)
         self.assertEqual(args.speech_credit, "VOICEVOX:試験話者")
         self.story["scenes"][0]["narration"][0]["reading"] = "さいしょの、かいせつです。"
+        self.story["readings"] = {"解説": "かいせつ"}
         self.save()
         timeline, cues = video.make_audio(video.load_story(self.path, "voicevox"), args, self.root)
         self.assertAlmostEqual(cues[0]["end"] - cues[0]["start"], 0.9)
         self.assertEqual(cues[0]["text"], "最初の解説です。")
         self.assertEqual(requests[0][1]["text"], ["さいしょの、かいせつです。"])
+        self.assertEqual(requests[2][1]["text"], ["次のかいせつです。"])
+        self.assertEqual(cues[1]["text"], "次の解説です。")
         # エンジンが決めた読みを、字幕の文と並べて残す（読み間違いを聞く前に見つけるため）。
         self.assertEqual([c["kana"] for c in cues], ["テ'スト", "テ'スト"])
         self.assertEqual(timeline[0]["cues"][0]["kana"], "テ'スト")
@@ -512,13 +542,55 @@ class OverlayTest(StoryFixture, unittest.TestCase):
         self.assertIn("元の録画", (out / "explanation.html").read_text())
         self.assertFalse(list(out.glob("*.wav")) or (out / "overlays").exists())
 
+    def test_fade_can_be_limited_to_entry(self):
+        # 状態ごとに図を切り替えるとき、最初の図に入りだけのフェードを付けても、次の図との継ぎ目で薄くならない。
+        panel, red = (200, 120, 420, 20), lambda r, g, b: r > 200 and g < 80 and b < 80
+        opacity = {}
+        for name, fade in (("両方", 0.5), ("入りだけ", {"in": 0.5})):
+            self.story["overlays"][0]["fade"] = fade
+            out, result = self.run_script()
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            frames = self.frames(out / "explanation.mp4", panel)
+            # 表の図は 15 フレーム毎秒の 16〜74 枚目に出る（1.02〜4.98 秒）。16 枚目は入りのフェードの途中、74 枚目は終わりの直前。
+            opacity[name] = [round(self.share(frames[i], red), 2) for i in (16, 45, 74)]
+            shutil.rmtree(out)
+        self.assertTrue(all(v < 0.5 for v in (opacity["両方"][0], opacity["入りだけ"][0])), opacity)
+        self.assertTrue(opacity["両方"][1] > 0.9 and opacity["入りだけ"][1] > 0.9, opacity)
+        self.assertLess(opacity["両方"][2], 0.5, opacity)
+        self.assertGreater(opacity["入りだけ"][2], 0.9, opacity)
+
+    def test_check_reports_times_and_readings_without_output(self):
+        url = self.fake_voicevox(0.5, [])
+        self.save()
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), str(self.path), "--check", "--speech", "voicevox",
+                                 "--voicevox-url", url], capture_output=True, timeout=180)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        lines = result.stdout.decode()
+        self.assertIn("場面 1「取得」1.00〜1.50 秒（0.50 秒、場面の終わりまで 1.50 秒）: 受注を取得します。", lines)
+        self.assertIn("場面 2「書き戻し」3.35〜3.85 秒（0.50 秒、場面の終わりまで 2.15 秒）: 番号を書き戻します。", lines)
+        self.assertEqual(lines.count("読み（VOICEVOX）: テ'スト"), 2)
+        self.assertIn("検査完了: 動画は作っていない（文 2 件、図 2 枚、音声: voicevox）", lines)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), sorted(
+            ["story.json", "voice.wav", self.base.name, self.panel.name, self.chip.name, self.image.name]))
+        # --check でなければ、出力フォルダが要る。
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), str(self.path), "--speech", "none"], capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--out に新しく作る出力フォルダを指定する", result.stderr.decode())
+
     def test_problems_are_found_before_output(self):
         cases = [
             ("収まらない", lambda s: s["scenes"][0]["narration"][0].update(seconds=2.5), "none", ()),
             ("前の文と重なる", lambda s: s["scenes"][0]["narration"].append({"text": "続きです。", "at": 1.5}), "none", ()),
             ("隠さない領域「テロップ」", lambda s: s["overlays"][1].update(to={"x": 420, "y": 330}), "none", ()),
             ("より小さい", lambda s: self.panel.write_text('<p style="font-size:4px;margin:0">小さい字</p>', encoding="utf-8"), "none", ()),
-            ("からはみ出す", lambda s: self.panel.write_text('<div style="width:300px;height:10px"></div>', encoding="utf-8"), "none", ()),
+            # はみ出した要素を名指しする（中身ごと並べず、親がはみ出していない外側の要素だけ）。
+            ("からはみ出す: div#flow.wide（右端 300・下端 10）", lambda s: self.panel.write_text(
+                '<body style="margin:0"><div id="flow" class="wide" style="width:300px;height:10px"><span>表</span></div>',
+                encoding="utf-8"), "none", ()),
+            # 不備は 1 件目で止めず、まとめて出す。
+            (("図の不備が 2 件ある", "より小さい", "隠さない領域「テロップ」"), lambda s: (
+                self.panel.write_text('<p style="font-size:4px;margin:0">小さい字</p>', encoding="utf-8"),
+                s["overlays"][1].update(to={"x": 420, "y": 330})), "none", ()),
             ("録画（640×400）からはみ出す", lambda s: s["overlays"][0].update(x=500), "none", ()),
             ("録画の長さ", lambda s: s["scenes"][1].update(end=9), "none", ()),
             ("--burn-captions", lambda s: None, "none", ("--burn-captions",)),
@@ -531,7 +603,8 @@ class OverlayTest(StoryFixture, unittest.TestCase):
             out, result = self.run_script(speech, extra)
             with self.subTest(message=message):
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(message, result.stderr.decode())
+                for part in (message,) if isinstance(message, str) else message:
+                    self.assertIn(part, result.stderr.decode())
                 self.assertFalse(out.exists())
                 self.assertFalse(list(self.root.glob(".ve-video-*")))
             self.story = story
