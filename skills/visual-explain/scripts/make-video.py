@@ -440,7 +440,8 @@ def make_overlay_audio(story, args, work):
                 else:
                     out.writeframes(pcm)
                 written = end
-                item = {"start": round(start, 6), "end": round(end, 6), "text": cue["text"], "scene": index}
+                item = {"start": round(start, 6), "end": round(end, 6), "text": cue["text"], "scene": index,
+                        **({"kana": cue["kana"]} if cue.get("kana") else {})}
                 cues.append(item)
                 scene_cues.append(dict(item, start=round(start - scene["start"], 6), end=round(end - scene["start"], 6)))
                 cursor, at = end, end + GAP
@@ -684,12 +685,16 @@ def synthesize(cue, args, source):
             raise SpeechError("文ごとの音声合成が時間切れになった")
         return seconds
 
+    cue.pop("kana", None)
     try:
         if args.speech == "voicevox":
             query = json.loads(voicevox_request(args.voicevox_url, "/audio_query",
                 {"speaker": args.voicevox_speaker, "text": cue.get("reading", cue["text"])}, timeout=remaining()))
             if not isinstance(query, dict):
                 raise SpeechError("VOICEVOX の合成用データの形式が不正")
+            # エンジンが決めた読み。読み間違い（「採番」を「とばん」など）を、聞く前に文字で見つけられるよう残す。
+            if isinstance(query.get("kana"), str):
+                cue["kana"] = query["kana"]
             query["speedScale"] = args.speed
             source.write_bytes(voicevox_request(args.voicevox_url, "/synthesis",
                 {"speaker": args.voicevox_speaker}, query, timeout=remaining()))
@@ -728,7 +733,7 @@ def make_audio(story, args, work):
                     duration = len(pcm) / (RATE * 2)
                     out.writeframes(pcm)
                 item = {"start": round(offset + cursor, 6), "end": round(offset + cursor + duration, 6),
-                        "text": cue["text"], "scene": index}
+                        "text": cue["text"], "scene": index, **({"kana": cue["kana"]} if cue.get("kana") else {})}
                 cues.append(item)
                 scene_cues.append(dict(item, start=cursor, end=cursor + duration))
                 cursor += duration + GAP
@@ -996,6 +1001,9 @@ def main():
                 write_subtitles(cues, work)
                 encode(story, timeline, cues, args, work)
             write_page(story, timeline, cues, args, work)
+            for cue in cues:
+                if cue.get("kana"):
+                    print("読み（VOICEVOX）: %s → %s" % (cue["text"], cue["kana"]), flush=True)
             for path in list(work.iterdir()):
                 if path.name not in {"frames", "explanation.mp4", "explanation.html", "captions.vtt", "captions.srt", "transcript.txt", "timeline.json"}:
                     shutil.rmtree(path) if path.is_dir() else path.unlink()
