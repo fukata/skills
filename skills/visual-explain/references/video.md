@@ -213,7 +213,7 @@ python3 <skill>/scripts/make-video.py <skill>/assets/video-example/story.json \
 ├── captions.vtt        # ブラウザ用の字幕
 ├── captions.srt        # 動画プレイヤー用の字幕
 ├── transcript.txt      # テロップと解説原稿
-├── timeline.json       # 場面・字幕の時刻、録画の範囲・倍率、重ねた図、選んだ音声方式・切り替え理由
+├── timeline.json       # 場面・字幕の時刻、VOICEVOX の読み（kana）、録画の範囲・倍率、重ねた図、選んだ音声方式・切り替え理由
 └── frames/             # テロップ入りの場面画像（録画の場面は最初の画面。base の台本は、出来上がった動画の場面の中ほど）
 ```
 
@@ -230,5 +230,21 @@ python3 <skill>/scripts/make-video.py <skill>/assets/video-example/story.json \
 3. 動画から場面を切り出し、図・テロップ・字幕が読めるか確認する。切替式字幕はプレイヤーで有効にして確認する。録画の場面は、動いている所と最後の画面で止めた所の両方を切り出し、操作の対象が字幕やテロップに隠れていないか、倍率が解説の内容と合っているかも見る。
 4. 配信したページで再生・字幕・シークを確認する。作成側での確認と、ユーザー端末での表示確認は分けて報告する。
 5. 発話内容と発音を試聴や利用可能なローカルの文字起こしで確かめる。長さが合うことと、自然に話せることは別に確認する。機械的な検査や文字起こしだけで、試聴済みとは報告しない。
+   - VOICEVOX の読みは、合成の前に文字で見つけられる。`make-video.py` は文ごとにエンジンが決めた読み（カナ。`'` はアクセント、`/` と `、` は区切り、`_` は無声化）を「読み（VOICEVOX）」として表示し、`timeline.json` の `cues[].kana` に残す。たとえば「採番」は既定で「ト/バン」と読まれるので、`reading` に「さいばん」と書いて作り直す。
+   - ローカルの文字起こしの例（faster-whisper。初回だけモデルの取得に通信する。動画・音声は外部に送らない）:
+
+     ```bash
+     uv venv <作業フォルダ>/asr && uv pip install --python <作業フォルダ>/asr faster-whisper
+     <作業フォルダ>/asr/bin/python - <出力フォルダ>/explanation.mp4 <<'PY'
+     import sys
+     from faster_whisper import WhisperModel
+     model = WhisperModel("medium", device="cpu", compute_type="int8")
+     segments, _ = model.transcribe(sys.argv[1], language="ja", vad_filter=True)
+     for s in segments:
+         print("%7.2f - %7.2f  %s" % (s.start, s.end, s.text))
+     PY
+     ```
+
+     `small` 以下は日本語の聞き取りが粗い。文字起こしは同音の語を取り違える（「採番」→「裁判」、製品名 → 一般の語）ので、食い違いは読み（`kana`）と突き合わせ、読み間違いか文字起こしの癖かを見分ける。
 
 使用するツールの仕様: [FFmpeg の字幕描画](https://ffmpeg.org/ffmpeg-filters.html#ass)、[Open JTalk](https://open-jtalk.sourceforge.net/)、[VOICEVOX エンジン](https://github.com/VOICEVOX/voicevox_engine)、[Docker のコンテナー作成](https://docs.docker.com/reference/cli/docker/container/create/)。

@@ -69,7 +69,7 @@ class StoryFixture:
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 requests.append((url.path, urllib.parse.parse_qs(url.query), json.loads(body) if body else None))
                 self.send_response(200); self.end_headers()
-                self.wfile.write(audio.read_bytes() if url.path == "/synthesis" else b'{"speedScale":1}')
+                self.wfile.write(audio.read_bytes() if url.path == "/synthesis" else '{"speedScale":1,"kana":"テ\'スト"}'.encode())
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -193,6 +193,7 @@ class StoryTest(StoryFixture, unittest.TestCase):
         self.assertAlmostEqual(cues[0]["end"] - cues[0]["start"], 0.7, places=5)
         self.assertGreaterEqual(timeline[0]["duration"], video.LEAD + 0.7 + video.GAP + video.TAIL)
         self.assertEqual(Path(str(fake) + ".text").read_text().strip(), "次の解説です。")
+        self.assertNotIn("kana", cues[0])
 
     def test_abnormally_stretched_phonemes_are_rejected(self):
         trace = self.root / "speech.trace"
@@ -238,6 +239,9 @@ class StoryTest(StoryFixture, unittest.TestCase):
         self.assertAlmostEqual(cues[0]["end"] - cues[0]["start"], 0.9)
         self.assertEqual(cues[0]["text"], "最初の解説です。")
         self.assertEqual(requests[0][1]["text"], ["さいしょの、かいせつです。"])
+        # エンジンが決めた読みを、字幕の文と並べて残す（読み間違いを聞く前に見つけるため）。
+        self.assertEqual([c["kana"] for c in cues], ["テ'スト", "テ'スト"])
+        self.assertEqual(timeline[0]["cues"][0]["kana"], "テ'スト")
         self.assertEqual(requests[1][2]["speedScale"], 1.05)
 
 
