@@ -25,6 +25,7 @@ const { spawnSync } = require('node:child_process');
 const { SYSTEM_DEFAULT_KEY, parseLimitMessage, limitUntil, carryOverArgs, isPrintMode, decide } = require('./lib/decide.js');
 const { createClient, listClaudeAccounts, selectClaudeAccount, runOrcaCli } = require('./lib/orca.js');
 const { failedAccountKey, launchHome } = require('./lib/profiles.js');
+const { withStateLock, isAlive } = require('./lib/lock.js');
 
 const STATE_DIR = process.env.ORCA_ACCOUNT_FAILOVER_STATE_DIR;
 const DRY_RUN = process.env.ORCA_ACCOUNT_FAILOVER_DRY_RUN === '1';
@@ -37,9 +38,6 @@ const SESSION_ID_PATTERN = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // hook の入力に文面が無いときにセッションログから拾う。これより古い記録は今回の失敗のものではない
 const TRANSCRIPT_RECORD_MAX_AGE_MS = 2 * 60 * 1000;
 const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
-const LOCK_TIMEOUT_MS = 2 * 60 * 1000;
-const LOCK_STALE_MS = 5 * 60 * 1000;
-const LOCK_POLL_MS = 250;
 const EXIT_WAIT_MS = 20 * 1000;
 const EXIT_POLL_MS = 200;
 // claude の終了からシェルがプロンプトを出すまでの待ち
@@ -152,60 +150,6 @@ function inspectClaudeProcess(pid, handle) {
   return { pid, args, env };
 }
 
-function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err.code === 'EPERM';
-  }
-}
-
-async function withLock(task) {
-  const lockDir = path.join(STATE_DIR, 'lock');
-  const ownerFile = path.join(lockDir, 'owner');
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  for (;;) {
-    try {
-      fs.mkdirSync(lockDir);
-      break;
-    } catch (err) {
-      if (err.code !== 'EEXIST') {
-        throw err;
-      }
-    }
-    if (isLockStale(lockDir, ownerFile)) {
-      fs.rmSync(lockDir, { recursive: true, force: true });
-      continue;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error('lock timeout');
-    }
-    await sleep(LOCK_POLL_MS);
-  }
-  fs.writeFileSync(ownerFile, String(process.pid));
-  try {
-    return await task();
-  } finally {
-    fs.rmSync(lockDir, { recursive: true, force: true });
-  }
-}
-
-function isLockStale(lockDir, ownerFile) {
-  let owner = NaN;
-  let ageMs = 0;
-  try {
-    ageMs = Date.now() - fs.statSync(lockDir).mtimeMs;
-    owner = Number(fs.readFileSync(ownerFile, 'utf8'));
-  } catch {
-    // 取得直後で owner がまだ書かれていない、または相手が解放した直後
-  }
-  if (Number.isInteger(owner) && owner > 0) {
-    return !isAlive(owner);
-  }
-  return ageMs > LOCK_STALE_MS;
-}
-
 function loadState() {
   try {
     return JSON.parse(fs.readFileSync(path.join(STATE_DIR, 'state.json'), 'utf8'));
@@ -247,8 +191,8 @@ function isResumed(sessionId) {
 /**
  * @param {string} home 再開する claude の CLAUDE_CONFIG_DIR。System Default なら ''
  */
-async function restartSession({ claude, handle, sessionId, home, context }) {
-  const resumeDir = path.join(STATE_DIR, 'resume');
+async function restartSession({ claude, handle, sessionId, home, context, stateDir = STATE_DIR, report = log }) {
+  const resumeDir = path.join(stateDir, 'resume');
   fs.mkdirSync(resumeDir, { recursive: true });
   const argsFile = path.join(resumeDir, `${sessionId}.args`);
   // resume.sh が mapfile -d '' で読む。引数をシェルの文字列として端末へ流さないための受け渡し
@@ -269,7 +213,8 @@ async function restartSession({ claude, handle, sessionId, home, context }) {
     throw new Error(`orca terminal send failed: ${(sent.stderr || sent.stdout).trim().slice(0, 500)}`);
   }
   const resumed = await waitFor(() => isResumed(sessionId), RESUME_CONFIRM_MS, RESUME_CONFIRM_POLL_MS);
-  log(resumed ? 'resumed' : 'error', { ...context, ...(resumed ? {} : { message: 'resume command sent but claude did not start' }) });
+  report(resumed ? 'resumed' : 'error', { ...context, ...(resumed ? {} : { message: 'resume command sent but claude did not start' }) });
+  return resumed;
 }
 
 async function main() {
@@ -307,7 +252,7 @@ async function main() {
     const until = limitUntil(limit, now);
 
     const client = createClient();
-    const decision = await withLock(async () => {
+    const decision = await withStateLock(STATE_DIR, async () => {
       const accounts = await listClaudeAccounts(client);
       const failedKey = failedAccountKey({
         configDir: claude.env.CLAUDE_CONFIG_DIR,
@@ -383,14 +328,15 @@ async function main() {
   }
 }
 
-if (!STATE_DIR) {
-  console.error('ORCA_ACCOUNT_FAILOVER_STATE_DIR is not set (worker.js is started by hook.sh)');
-  process.exit(2);
-}
-main()
-  .catch((err) => {
+if (require.main === module) {
+  if (!STATE_DIR) {
+    console.error('ORCA_ACCOUNT_FAILOVER_STATE_DIR is not set (worker.js is started by hook.sh)');
+    process.exit(2);
+  }
+  main().catch((err) => {
     log('error', { message: err?.message ?? String(err) });
     process.exitCode = 1;
-  })
-  // 切り離して起動した worker は、処理が終わったら明示的に抜ける
-  .finally(() => process.exit());
+  }).finally(() => process.exit());
+}
+
+module.exports = { restartSession };

@@ -32,7 +32,7 @@ const RESET_PATTERN = /resets (?:([A-Z][a-z]{2}) (\d{1,2}), )?(\d{1,2})(?::(\d{2
 // 再開後のセッションへ引き継ぐ起動オプション。ここに無いもの（起動時のプロンプト、--resume などの再開先指定、
 // 未知のオプション）は捨てる。値を取るかどうか分からないオプションを残すと、その値をプロンプトと読み違えるため
 const CARRY_OVER_FLAGS = new Set(['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--verbose']);
-const CARRY_OVER_OPTIONS = new Set(['--model', '--permission-mode', '--effort', '--settings', '--agent', '--fallback-model']);
+const CARRY_OVER_OPTIONS = new Set(['--model', '--permission-mode', '--effort', '--settings', '--agent', '--fallback-model', '--plugin-dir']);
 
 /**
  * 利用上限に達したときのエラー文面を読む
