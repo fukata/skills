@@ -196,7 +196,7 @@ Orca ClientからOrca Serveに接続している場合は、[references/orca.md]
 
 意思決定が必要な場合にのみAskUserQuestion（Codex では request_user_input、OpenCode では question）を使う。以下の AskUserQuestion は、Codex では request_user_input、OpenCode では question と読み替える。Codex の質問には複数選択と `preview` が無く、OpenCode の質問には `preview` が無い（複数選択は `multiple` で指定する）。
 
-AskUserQuestion の質問は、受け箱か質問の資料をブラウザで開いていれば、setup.sh で登録した hook（OpenCode では plugin）が資料のページに出し、質問のための資料も作る（[references/ask.md](references/ask.md)。受け箱の URL や設定の変え方を聞かれたらここを読む）。質問のためだけの資料を別に作らない。下の規則は、説明の資料の中から質問するときと、ターミナルで答えてもらうときに当てはめる。
+AskUserQuestion の質問は、受け箱か質問の資料をブラウザで開いていれば（Orca の端末なら開いていなくても、端末の右に開いて）、setup.sh で登録した hook（OpenCode では plugin）が資料のページに出し、質問のための資料も作る（[references/ask.md](references/ask.md)。受け箱の URL や設定の変え方を聞かれたらここを読む）。質問のためだけの資料を別に作らない。下の規則は、説明の資料の中から質問するときと、ターミナルで答えてもらうときに当てはめる。
 
 - 実際に提供されているツールスキーマを確認する。選択肢が `preview` 等の視覚情報欄を受け付ける場合だけ、その欄を仕様に沿って使う。未対応のフィールドを追加しない。
 - スキルを追加するだけではクライアントの描画機能やAgent SDKの設定は変わらない。画像添付やHTML/Mermaidの描画ができると決めつけない。Claude Code CLIの `preview` は等幅の枠に表示する文字で、HTMLや画像は描画されない。HTMLの断片になるのは、Agent SDKのホストが `toolConfig.askUserQuestion.previewFormat: "html"` を設定した場合だけで、描画はホストアプリが行う。

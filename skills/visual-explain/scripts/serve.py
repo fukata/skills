@@ -832,6 +832,7 @@ def load_ask_config(home, create=False):
     conf.setdefault("root", os.path.join(home, "asks"))
     conf.setdefault("wait", ASK_WAIT_DEFAULT)
     conf.setdefault("build", "always")
+    conf.setdefault("orca_split", "on")
     conf.setdefault("allow_host", [])
     conf["bind_setting"] = raw.get("bind") or "auto"
     https = raw.get("https") if isinstance(raw.get("https"), dict) else None
@@ -2668,7 +2669,7 @@ def ask_config_main(args):
             raw.pop("bind", None)
         else:
             raw["bind"] = args.bind
-    for key in ("port", "wait", "build", "model"):
+    for key in ("port", "wait", "build", "model", "orca_split"):
         if getattr(args, key) is not None:
             raw[key] = getattr(args, key)
     if args.allow_host:
@@ -2717,6 +2718,12 @@ def ask_config_main(args):
             print("デスクトップ通知: --https on で、受け箱を Tailscale の HTTPS で開けるようにすると使える")
     print("待つ時間: %d 分（過ぎたら、ターミナルの選択画面で答える）" % (int(conf["wait"]) // 60))
     print("資料: %s" % ("質問ごとに図入りの資料を作る" if conf["build"] == "always" else "作らない（選択肢のページだけ）"))
+    if conf["mode"] != "off":
+        print("Orca: %s" % (
+            "端末の右に資料を開かない（--orca-split off）" if conf["orca_split"] == "off" else
+            "端末の右に資料を開かない（--mode open は、開いているページがあるときだけページに出すため）" if conf["mode"] == "open" else
+            "Orca の端末で質問が来たら、その端末の右に資料を開く（そのワークツリーの Orca のブラウザで受け箱か"
+            "質問の資料を開いていれば開かない。--orca-split off で止める）"))
     foreign = not running and conf["mode"] != "off" and ask_probe(conf) == "foreign"
     print("配信サーバー: %s" % ("動いている（%s）" % ask_base_url(conf) if running else
                                "起動できない（%s を別の配信サーバーが使っている。--port で別のポートにする）"
@@ -2775,6 +2782,8 @@ def main(argv=None):
     a.add_argument("--port", type=int, help="配信するポート（既定 8770）")
     a.add_argument("--wait", type=parse_duration, help="ページの答えを待つ時間（既定 30m、最長 %dm）" % (ASK_WAIT_MAX // 60))
     a.add_argument("--build", choices=("always", "never"), help="質問ごとに図入りの資料を作るか（既定 always）")
+    a.add_argument("--orca-split", choices=("on", "off"),
+                   help="Orca の端末で質問が来たら、その端末の右に資料を開くか（既定 on。--mode open では開かない）")
     a.add_argument("--model", help="資料作りと質問欄の回答に使うモデル")
     a.add_argument("--allow-host", action="append", help="IP アドレス・localhost 以外で開くときのホスト名（複数可）")
     a.add_argument("--https", choices=("on", "off"), help="受け箱を Tailscale serve の HTTPS で開けるようにする（デスクトップ通知が使える）")
