@@ -42,6 +42,19 @@ CLI の選び方と旧設定からの移行は [SKILL.md](SKILL.md#導入) を�
 
 導入後は自動で動きます。一時的な停止、状態とログの読み方、dry-run、制約は [SKILL.md](SKILL.md) にあります。
 
+## 定期確認
+
+AI を起動しない `poll.js` も利用できます。現在のアカウントに利用枠があれば維持し、上限のときだけ利用可能な別アカウントへ切り替えます。
+`--resume-stopped` を付けると、上限で停止中と確認できたセッションも1回につき1つ再開します。
+
+```bash
+node ~/.claude/skills/orca-account-failover/poll.js --resume-stopped --dry-run
+```
+
+Orca automation には precheck として登録できます。定期実行では AI を起動せず、履歴は `skipped_precheck` になります。
+「Run now」は precheck を飛ばして AI を起動するため、手動確認には上のコマンドを使ってください。
+登録方法・判定条件・ログは [SKILL.md](SKILL.md#定期確認ai-の起動なし) にあります。
+
 ## テスト
 
 ```bash

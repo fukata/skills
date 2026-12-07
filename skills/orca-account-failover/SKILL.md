@@ -119,6 +119,41 @@ tail -n 1 ~/.local/state/orca-account-failover/failover.log
 **`ORCA_ACCOUNT_FAILOVER_DRY_RUN=1` を付けずに実行しないこと。** hook は自分の親をたどって `claude` を探すので、
 このコマンドを実行しているセッション自身が終了させられる。
 
+## 定期確認（AI の起動なし）
+
+`poll.js` は Orca の公開 CLI が返す使用量を使い、選択中の Claude アカウントに利用枠がある間は維持する。
+短期・週次・月次のいずれかが 100% で、別の認証済みアカウントに利用枠があれば切り替える。
+System Default も候補に含める。取得失敗、5分より古い値、認証先が一致しない値、リセット時刻を過ぎた値では切り替えない。
+全候補が上限中または不明なら、そのまま次回を待つ。Codex のアカウントは対象外。
+
+```bash
+node <skill>/poll.js --dry-run                       # 判断だけ確認
+node <skill>/poll.js --resume-stopped --dry-run      # 上限停止中のセッションも確認
+node <skill>/poll.js --resume-stopped                # 切替と停止セッションの再開
+```
+
+`--resume-stopped` がない場合は Orca の選択アカウントだけを変え、起動済みセッションは変えない。
+付けた場合も、利用枠が残るアカウントのセッションは起動し直さない。
+使用アカウントの上限到達、端末の現在画面の上限待機表示、PID とセッションIDを確認できたものだけを、
+選択中の利用可能なアカウントで再開する。処理中・管理外・リモート端末は対象外。
+1回につき最大1セッション、同じセッションへの再試行は30分に1回まで。
+元のプロセスの終了と再開の仕組みは hook と共通で、hook と定期実行のアカウント変更は同じロックで直列に行う。
+
+定期実行の結果は状態ディレクトリの `poll.log`、再開試行の時刻は `poll-resumes.json` に記録する。
+既存の `disabled` ファイルは hook と定期確認の両方を停止する。
+
+### Orca automation から呼ぶ
+
+現行の Orca automation にはシェルコマンドだけを実行する provider がないため、定期実行の `precheck` に登録する。
+`--precheck` は処理の成功・失敗にかかわらず終了コード1を返し、後続の AI 起動をスキップする。
+Orca の履歴は成功した確認でも `skipped_precheck` になる。処理結果は `poll.log` で確認する。
+
+- 間隔は5分（cron: `*/5 * * * *`）を目安にする。
+- precheck には Node.js と `poll.js` の絶対パス、`--resume-stopped --precheck` を指定する。タイムアウトは240秒を目安にする。
+- `ORCA_CLI_COMMAND` には、そのホストで使っている CLI の絶対パスを渡す。
+- **Orca の「Run now」と `automations run` は precheck を飛ばして AI を起動する。** 手動確認には上の `node .../poll.js` を使う。
+- AI を手動実行時も含めて一切起動したくない場合は、同じコマンドを systemd timer などに登録する。
+
 ## System Default への復帰
 
 管理アカウントに加え、Orca が退避した System Default の認証情報も切替先に含める。
@@ -169,10 +204,9 @@ Orca のデータディレクトリを変更している場合は、hook の環�
 - 対象は Orca の端末で動く対話セッションだけ。`claude -p`、Orca の外のセッション、プロセス名が `claude` でない
   Claude Code（npm 版など）では何もしない。
 - 再開後に引き継ぐ起動オプションは `--dangerously-skip-permissions` `--allow-dangerously-skip-permissions`
-  `--verbose` `--model` `--permission-mode` `--effort` `--settings` `--agent` `--fallback-model`。
+  `--verbose` `--model` `--permission-mode` `--effort` `--settings` `--agent` `--fallback-model` `--plugin-dir`。
   起動時に渡したプロンプトと、これ以外のオプションは引き継がない。
-- 再試行の判定は hook 発火時だけ行う。30分ごとに動くタイマーは無く、上限で待機している他のセッションを、別のアカウントが解けた時点で起こす仕組みも無い。
-  各セッションは、自分に表示された解除時刻に Claude Code の自動継続で動く。
+- hook 自身に定期タイマーは無い。停止中セッションを定期確認で再開したい場合は、別途 `poll.js --resume-stopped` をスケジュールに登録する。
 - 利用上限の検出は Claude Code のエラー文面（`You've hit your … limit`）に依存する。文面が変わると何もしなくなる。
 - 上限に達したアカウントの特定と切替先の判定は、実際の Orca のアカウント一覧と代役の `claude` プロセスを使った
   dry-run で確認した。端末での切替・再開の通しの動作は、Orca 1.4.240 ではまだ確認していない。
