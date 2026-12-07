@@ -59,7 +59,7 @@ SKILL_MD = os.path.join(SKILL_DIR, "SKILL.md")
 TEMPLATE = os.path.join(SKILL_DIR, "assets", "explanation.html")
 BUILD_PROMPT = os.path.join(SKILL_DIR, "assets", "ask", "build-prompt.md")
 SERVE_PY = os.path.abspath(__file__)
-VERSION = "1.5.1"  # 常駐の配信サーバーはこれより古い版なら起動し直す。serve.py・ask_hook.py・assets を変えたら上げる
+VERSION = "1.6.0"  # 常駐の配信サーバーはこれより古い版なら起動し直す。serve.py・ask_hook.py・assets を変えたら上げる
 ASK_CHILD_ENV = "VISUAL_EXPLAIN_ASK_CHILD"  # 配信サーバーが動かす claude -p の印。フックはこの中の質問を扱わない
 
 QA_DIR = "qa"                 # 資料フォルダの中で質問と回答を置くフォルダ。静的配信では返さない
@@ -966,7 +966,8 @@ def ensure_ask_server(home, conf, wait=15, blocking=True):
             stop_ask_server(home, old)
         # 待ち受けを始めた配信サーバー自身が ask-server.json を書く（待ち受けに失敗したものは書かない）
         argv = [sys.executable, "-I", SERVE_PY, "serve", "--dir", conf["root"], "--port", str(conf["port"]),
-                "--bind", str(conf.get("bind") or "127.0.0.1"), "--token", conf["token"], "--max-time", "0",
+                # 合言葉は - で始まることがある（token_urlsafe）。別の引数と読まれないよう = でつなぐ
+                "--bind", str(conf.get("bind") or "127.0.0.1"), "--token=" + conf["token"], "--max-time", "0",
                 "--private", "--workers", str(ASK_WORKERS), "--record", os.path.join(home, "ask-server.json")]
         for name in conf.get("allow_host") or []:
             argv += ["--allow-host", name]

@@ -2543,6 +2543,13 @@ class AskServerTest(unittest.TestCase):
         self.assertEqual((status, data), (200, {"saved": True, "width": 640}))
         self.assertEqual(serve.read_json(os.path.join(self.home, "viewer.json")), {"width": 640})
 
+    def test_starts_with_a_token_that_begins_with_a_dash(self):
+        # 合言葉（token_urlsafe）は - で始まることがある。起動の引数で別の引数と読まれない
+        self.conf = dict(self.conf, token="-dash-first-token")
+        self.assertTrue(serve.ensure_ask_server(self.home, self.conf))
+        self.assertTrue(serve.ask_server_alive(self.conf))
+        self.assertTrue(serve.stop_ask_server(self.home, self.conf))
+
     def test_starting_together_leaves_one_server_that_can_be_stopped(self):
         results = []
         threads = [threading.Thread(target=lambda: results.append(serve.ensure_ask_server(self.home, self.conf)))
