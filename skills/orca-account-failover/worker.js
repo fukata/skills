@@ -363,7 +363,7 @@ async function main() {
           log('switched', { ...context, to: accounts.emails[decided.target] });
         } catch (err) {
           // 再開は選んだフォルダで行うので、Orca の選択を変えられなくても続ける
-          log('error', { ...context, message: `accounts.selectClaude failed (resuming anyway): ${err?.message ?? err}` });
+          log('error', { ...context, message: `Orca account select failed (resuming anyway): ${err?.message ?? err}` });
         }
       }
       return { ...decided, home: homes[decided.target], to: accounts.emails[decided.target] };
@@ -392,5 +392,5 @@ main()
     log('error', { message: err?.message ?? String(err) });
     process.exitCode = 1;
   })
-  // RuntimeClient が接続を持ち続けることがあるので、終わったら明示的に抜ける
+  // 切り離して起動した worker は、処理が終わったら明示的に抜ける
   .finally(() => process.exit());

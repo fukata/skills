@@ -5,7 +5,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail=0
 
-echo "== 判定・設定フォルダとアカウントの対応・System Default の候補追加と切替 RPC"
+echo "== 判定・設定フォルダとアカウントの対応・System Default の候補追加・公開 CLI・hook 起動"
 node --test "$HERE"/*.test.js || fail=1
 
 echo "== resume.sh"

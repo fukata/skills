@@ -32,33 +32,17 @@ for _ in 1 2 3 4 5; do
   pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
 done
 
-# Orca の Electron を ELECTRON_RUN_AS_NODE=1 で node として使う（orca CLI と同じ起動方法）。
-# 同梱の RuntimeClient がそのまま読め、PATH 上の node の有無に左右されない
-find_orca_electron() {
-  local cli real app candidate
-  for cli in "$(command -v orca 2>/dev/null)" "$(command -v orca-ide 2>/dev/null)" /usr/bin/orca-ide /opt/Orca/resources/bin/orca-ide; do
-    [ -n "$cli" ] && [ -e "$cli" ] || continue
-    real="$(readlink -f "$cli")" || continue
-    # <app>/resources/bin/<cli> → <app>
-    app="$(dirname "$(dirname "$(dirname "$real")")")"
-    for candidate in orca-ide orca Orca; do
-      if [ -f "$app/$candidate" ] && [ -x "$app/$candidate" ]; then
-        printf '%s\n' "$app/$candidate"
-        return 0
-      fi
-    done
-  done
-  return 1
-}
-
+# worker は Node.js で動かし、Orca は ORCA_CLI_COMMAND などから公開 CLI を選ぶ。
+# Electron の同梱モジュールやインストール先の構成は使わない。
 log="$ORCA_ACCOUNT_FAILOVER_STATE_DIR/failover.log"
-if ! electron="$(find_orca_electron)"; then
-  printf '{"ts":"%s","event":"error","message":"Orca executable not found"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$log"
+if ! node_bin="$(command -v node)"; then
+  printf '{"ts":"%s","event":"error","message":"Node.js executable not found (install Node.js 18+)"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$log"
+  rm -f "$payload"
   exit 0
 fi
 
-# NODE_OPTIONS は orca CLI のラッパーと同じく外す（Electron の node モードに持ち込むと起動に失敗しうる）
-env -u NODE_OPTIONS -u NODE_REPL_EXTERNAL_MODULE ELECTRON_RUN_AS_NODE=1 \
-  setsid "$electron" "$dir/worker.js" --payload "$payload" --claude-pid "$claude_pid" \
+# 親プロセスの Node/Electron 向け起動オプションを持ち込まない。
+env -u NODE_OPTIONS -u NODE_REPL_EXTERNAL_MODULE -u ELECTRON_RUN_AS_NODE -u BUN_OPTIONS \
+  setsid "$node_bin" "$dir/worker.js" --payload "$payload" --claude-pid "$claude_pid" \
   >>"$log" 2>&1 </dev/null &
 exit 0
