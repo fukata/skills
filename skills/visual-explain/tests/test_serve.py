@@ -40,6 +40,11 @@ def load(name, path):
 serve = load("serve", os.path.join(SCRIPTS, "serve.py"))
 check = load("check_explanation", os.path.join(SCRIPTS, "check-explanation.py"))
 
+# Orca の端末でテストを走らせても、本物の Orca（サイドバーの未読の印・ブラウザの区画）に触れない。
+# Orca を使うテストは、代役の orca を置いてから設定し直す
+for _name in [n for n in os.environ if n.startswith("ORCA_")]:
+    del os.environ[_name]
+
 
 class ServeTestBase(unittest.TestCase):
     def setUp(self):
@@ -2538,6 +2543,13 @@ class AskServerTest(unittest.TestCase):
         self.assertEqual((status, data), (200, {"saved": True, "width": 640}))
         self.assertEqual(serve.read_json(os.path.join(self.home, "viewer.json")), {"width": 640})
 
+    def test_starts_with_a_token_that_begins_with_a_dash(self):
+        # 合言葉（token_urlsafe）は - で始まることがある。起動の引数で別の引数と読まれない
+        self.conf = dict(self.conf, token="-dash-first-token")
+        self.assertTrue(serve.ensure_ask_server(self.home, self.conf))
+        self.assertTrue(serve.ask_server_alive(self.conf))
+        self.assertTrue(serve.stop_ask_server(self.home, self.conf))
+
     def test_starting_together_leaves_one_server_that_can_be_stopped(self):
         results = []
         threads = [threading.Thread(target=lambda: results.append(serve.ensure_ask_server(self.home, self.conf)))
@@ -2720,7 +2732,7 @@ class AskAlertsTest(ServeTestBase):
     def tearDown(self):
         os.environ.pop("VISUAL_EXPLAIN_ASK_HOME", None)
         os.environ["PATH"] = self.path
-        for name in ("ORCA_WORKTREE_ID", "ORCA_CLI_BIN_DIR", "VISUAL_EXPLAIN_CLAUDE"):
+        for name in ("ORCA_WORKTREE_ID", "ORCA_CLI_BIN_DIR", "ORCA_TERMINAL_HANDLE", "VISUAL_EXPLAIN_CLAUDE"):
             os.environ.pop(name, None)
         super().tearDown()
 
@@ -2772,6 +2784,112 @@ class AskAlertsTest(ServeTestBase):
             "どちらの案にしますか？": {"selected": ["案A"]}, "直す所は？": {"selected": ["フック"]}}})
         proc.communicate(timeout=15)
         self.assertIn("--read --json", self.wait_log("orca", "--read"))
+        self.assertNotIn("tab ", self.read_log("orca"))  # 端末が無い（Orca の chat UI）なら、右に開かない
+
+    def orca_terminal(self, tabs):
+        """Orca の端末で動いているようにする。代役の orca は、tab list に tabs を返し、tab create を受け付ける。"""
+        with open(os.path.join(self.tmp, "tabs.json"), "w") as f:
+            json.dump({"ok": True, "result": {"tabs": tabs}}, f)
+        self.fake("orca", 'echo "$@" >> %s/orca.log\n'
+                          'case "$1 $2" in\n'
+                          '  "tab list") cat %s/tabs.json ;;\n'
+                          '  "tab create") echo \'{"ok": true, "result": {"browserPageId": "page-new"}}\' ;;\n'
+                          'esac\n' % (self.tmp, self.tmp))
+        os.environ["ORCA_WORKTREE_ID"] = "repo-1::/work/tree"
+        os.environ["ORCA_CLI_BIN_DIR"] = self.bin
+        os.environ["ORCA_TERMINAL_HANDLE"] = "term_1"
+
+    def auto(self, **extra):
+        conf = {"mode": "auto", "bind": "127.0.0.1", "port": self.port, "token": TOKEN, "root": self.root,
+                "wait": 30, "build": "never"}
+        conf.update(extra)
+        serve.save_ask_config(self.home, conf)
+
+    def answer_first(self, proc):
+        self.req("POST", "/__qa/answer", {"doc": self.first_doc(), "answers": {
+            "どちらの案にしますか？": {"selected": ["案A"]}, "直す所は？": {"selected": ["フック"]}}})
+        out, _ = proc.communicate(timeout=15)
+        return json.loads(out)["hookSpecificOutput"]["updatedInput"]["answers"]["どちらの案にしますか？"]
+
+    def test_opens_the_question_beside_the_orca_terminal(self):
+        self.start()
+        self.auto()  # 受け箱を開いたことが無く、ページを開いている人もいないが、Orca の端末なら右に開いて待つ
+        base = "http://localhost:%d" % self.port
+        self.orca_terminal([{"browserPageId": "app", "url": "http://localhost:3000/"},
+                            # Orca を起動し直した後の、まだ読み込んでいないタブは、新しい質問の資料へ移らない
+                            {"browserPageId": "old", "url": base + "/__qa/inbox", "loaded": False}])
+        proc = self.run_hook()
+        doc = self.first_doc()
+        log = self.wait_log("orca", "tab create")
+        self.assertIn("tab list --worktree id:repo-1::/work/tree --json", log)
+        self.assertIn("tab create --url %s/%s?k=%s --split right --worktree id:repo-1::/work/tree --json"
+                      % (base, doc, TOKEN), log)
+        self.assertEqual(self.answer_first(proc), "案A")
+        self.assertEqual(self.read_log("orca").count("tab create"), 1)
+
+    def test_leaves_an_open_page_alone(self):
+        # 受け箱か質問の資料を Orca のブラウザで開いていれば、そのページが新しい質問の資料へ移るので、何も開かない
+        self.start()
+        self.auto()
+        for url in ("http://localhost:%d/__qa/inbox" % self.port, "http://LOCALHOST:%d/20261208-000000-abc/" % self.port):
+            open(os.path.join(self.tmp, "orca.log"), "w").close()
+            self.orca_terminal([{"browserPageId": "ve", "url": url}])
+            proc = self.run_hook()
+            self.wait_log("orca", "tab list")
+            self.assertEqual(self.answer_first(proc), "案A")
+            self.assertNotIn("tab create", self.read_log("orca"))
+
+    def test_two_questions_at_once_open_one_page(self):
+        # 同じワークツリーの 2 つのセッションが同時に質問しても、右に開くのは 1 つ（もう 1 つは開いたページが移る）
+        self.start()
+        self.auto()
+        self.orca_terminal([])
+        # 代役の orca: tab list は少し待ってから答え、tab create は開いたタブを tab list に足す
+        self.fake("orca", 'echo "$@" >> %s/orca.log\n'
+                          'case "$1 $2" in\n'
+                          '  "tab list") sleep 1; cat %s/tabs.json ;;\n'
+                          '  "tab create") printf \'{"ok": true, "result": {"tabs": [{"url": "%%s"}]}}\' "$4" > %s/tabs.json\n'
+                          '                echo \'{"ok": true, "result": {"browserPageId": "page-new"}}\' ;;\n'
+                          'esac\n' % (self.tmp, self.tmp, self.tmp))
+        procs = [self.run_hook(), self.run_hook()]
+        end = time.time() + 15
+        while time.time() < end and self.read_log("orca").count("tab list") < 2:
+            time.sleep(0.1)
+        time.sleep(1.5)
+        self.assertEqual(self.read_log("orca").count("tab create"), 1)
+        for a in json.loads(self.req("GET", "/__qa/asks")[2])["asks"]:
+            self.req("POST", "/__qa/ask-close", {"doc": a["doc"], "reason": "terminal"})
+        for proc in procs:
+            proc.communicate(timeout=15)
+
+    def test_does_not_open_when_turned_off_or_open_mode(self):
+        # --orca-split off と --mode open では開かない。ページを開いている人がいなければ、すぐターミナルに任せる
+        self.start()
+        self.orca_terminal([])
+        for extra in ({"orca_split": "off"}, {"mode": "open"}):
+            self.auto(**extra)
+            proc = self.run_hook()
+            proc.communicate(timeout=15)
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(json.loads(self.req("GET", "/__qa/asks")[2])["asks"], [])
+        time.sleep(0.5)
+        self.assertNotIn("tab ", self.read_log("orca"))
+
+    def test_ask_config_turns_the_orca_split_off(self):
+        os.environ["VISUAL_EXPLAIN_CLAUDE"] = FAKE
+        import socket
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        serve.save_ask_config(self.home, {"bind": "127.0.0.1", "port": port})
+        out = self.ask_config("--build", "never")
+        # 合言葉は ask-config が作る。一時フォルダを消した後でも止められるよう、ここで設定を取っておく
+        self.addCleanup(serve.stop_ask_server, self.home, serve.load_ask_config(self.home))
+        self.assertIn("Orca の端末で質問が来たら、その端末の右に資料を開く", out.stdout)
+        out = self.ask_config("--orca-split", "off")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(serve.read_ask_settings(self.home)["orca_split"], "off")
+        self.assertIn("端末の右に資料を開かない（--orca-split off）", out.stdout)
 
     def test_leaves_orca_alone_outside_orca(self):
         self.start()

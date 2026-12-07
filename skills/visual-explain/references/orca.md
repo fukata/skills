@@ -38,9 +38,11 @@ Client側のブラウザで開く（A: URLを入力、B: ファイル一覧か�
 
 [viewing.md](viewing.md) の経路の選び方に従い、ClientからServeへHTTPで届くなら経路A、届かなければ経路Bを使う。どちらも、資料を開く操作が受理されたこととClientで描画されたことは区別する。
 
-### `tab create` を人が読む用途に使わない
+### `tab create` の描画場所
 
-`ORCA tab create --url <URL>` で作ったタブは、`file://` でも `http://` でもServe側のブラウザで描画され、画面がClientへ転送される。文字やSVGの線が荒く、スクロールや範囲選択も遅い（Orca 1.4.220で確認）。`tab create` に描画場所を指定するオプションは無い。自動操作や読み込み確認だけに使い、人が読むタブはユーザーにClient側で開いてもらう。
+Orca 1.4.295 では、ウィンドウの無いServe（`ORCA status --json` の `app.desktopWindowStatus` が `blocked`）で `ORCA tab create --url <URL>` を実行すると、そのホストのタブを映しているClientのOrcaでタブが開き、Clientで描画された（CPU数はClientの8、Serveの `nproc` は32）。`--split right` を付けると、呼んだ端末の右の区画に開き、フォーカスは端末に残る。開けるのは http(s) のURLだけで、`file://` や `data:` は断られる（`--headless` を付けるとServeのヘッドレスのブラウザで開き、誰にも見えない）。エージェントの質問は、この方法で端末の右に開く（[ask.md](ask.md) の「Orca の端末の右に開く」）。
+
+Orca 1.4.220 では、`tab create` で作ったタブはServe側のブラウザで描画され、画面がClientへ転送された（文字やSVGの線が荒く、スクロールや範囲選択も遅い）。版によって描画場所が違うので、人が読むタブを `tab create` で開いたら描画場所を確かめる。Serve側の描画なら、ユーザーにClient側で開いてもらう。
 
 描画場所は、タブで `ORCA eval --page <browserPageId> --expression '...'` を実行し、`navigator.hardwareConcurrency` と `screen.width`・`screen.height` を見て判別する。CPU数がServeの `nproc` と一致すればServe側の描画である。ユーザーがClient側で開いたタブも `tab list` に現れる。
 

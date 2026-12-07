@@ -17,6 +17,8 @@
     表す {"fallback": true} を返す（true なら plugin がいつもどおりターミナルの質問画面を出す）。
     既定（auto）では、受け箱を一度でも開いたことがあれば常にページで待ち（always）、無ければ受け箱か質問の資料を
     ブラウザで開いているときだけページに出す（open。開いていなければすぐ終える）。off なら何もしない。
+    Orca の端末で動いていれば（auto・always のとき）、質問の資料を端末の右に開く。そのワークツリーの Orca のブラウザで
+    受け箱か質問の資料を既に開いていれば開かない（そのページが新しい質問の資料へ移る）。ask-config --orca-split off で止める。
     設定は serve.py ask-config で変える。
   セッションの開始（--session-start）: 使う設定なら、常駐の配信サーバーが動いていなければ起動する（待たない）。
 
@@ -29,8 +31,9 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASK_TOOLS = {"claude": "AskUserQuestion", "codex": "request_user_input", "opencode": "question"}
@@ -50,18 +53,96 @@ def config_path():
     return os.path.join(state_home(), "ask.json")
 
 
+def orca_cli():
+    """Orca の端末で動いているときの orca の実行ファイル。Orca の外（PATH に orca があっても）では None。"""
+    bindir = os.environ.get("ORCA_CLI_BIN_DIR")
+    cli = os.path.join(bindir or "", "orca")
+    return cli if bindir and os.environ.get("ORCA_WORKTREE_ID") and os.path.isfile(cli) else None
+
+
 def orca_mark(unread):
     """Orca の端末で動いているときだけ、このワークツリーに Orca のサイドバーの未読の印を付ける（外す）。
     Orca が無い環境では何もしない。待たずに戻る。"""
-    worktree = os.environ.get("ORCA_WORKTREE_ID")
-    cli = os.path.join(os.environ.get("ORCA_CLI_BIN_DIR") or "", "orca")
-    if not worktree or not os.environ.get("ORCA_CLI_BIN_DIR") or not os.path.isfile(cli):
+    cli = orca_cli()
+    if not cli:
         return
     try:
-        subprocess.Popen([cli, "worktree", "set", "--worktree", "id:" + worktree, "--unread" if unread else "--read", "--json"],
+        subprocess.Popen([cli, "worktree", "set", "--worktree", "id:" + os.environ["ORCA_WORKTREE_ID"],
+                          "--unread" if unread else "--read", "--json"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         pass
+
+
+def orca_split_wanted(conf):
+    """質問が来たら、Orca の端末の右にページを開くか。Orca の端末（chat UI ではなく）で動いていて、使い方が
+    auto か always（open は「開いているときだけ」の指定なので、こちらから開かない）、ask-config --orca-split off でないとき。"""
+    return (conf.get("orca_split") != "off" and conf.get("mode") in ("auto", "always")
+            and bool(os.environ.get("ORCA_TERMINAL_HANDLE")) and orca_cli() is not None)
+
+
+def url_origin(url):
+    """URL の (スキーム, ホスト, ポート)。既定のポートは数字で補う。読めなければ None。"""
+    try:
+        p = urlsplit(url)
+        return (p.scheme.lower(), (p.hostname or "").lower(), p.port or {"http": 80, "https": 443}.get(p.scheme.lower()))
+    except ValueError:
+        return None
+
+
+def orca_run(cli, args, timeout=15):
+    """orca を --json で実行し、成功なら result を、失敗なら None と理由を返す。"""
+    try:
+        out = subprocess.run([cli] + args + ["--json"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, str(e)
+    try:
+        data = json.loads(out.stdout or "{}")
+    except ValueError:
+        data = {}
+    if out.returncode != 0 or not isinstance(data, dict) or data.get("ok") is False:
+        error = data.get("error") if isinstance(data, dict) else None
+        return None, (error.get("message") if isinstance(error, dict) else None) or (out.stderr or "").strip()[:200]
+    return (data.get("result") if isinstance(data.get("result"), dict) else {}), None
+
+
+def orca_show(home, conf, url, log):
+    """Orca の端末の右に、質問の資料を開く（Orca のブラウザは、資料を手元の Client の画面で描く）。このワークツリーの
+    Orca のブラウザで受け箱の配信サーバーのページ（受け箱か質問の資料）を既に開いていれば、何もしない（そのページが
+    新しい質問の資料へ自分で移る）。ほかのタブ・ページには触れない。"""
+    import serve
+    try:
+        # 同じワークツリーの 2 つのセッションが同時に質問しても、確かめてから開くまでを 1 つずつにして、2 つ開かない
+        with open(os.path.join(home, "orca-split.lock"), "a") as lock:
+            if serve.fcntl:
+                serve.fcntl.flock(lock.fileno(), serve.fcntl.LOCK_EX)
+            orca_open_once(conf, url, log)
+    except OSError as e:
+        log("Orca の端末の右に資料を開けなかった: %s" % e)
+
+
+def orca_open_once(conf, url, log):
+    import serve
+    cli = orca_cli()
+    worktree = "id:" + os.environ["ORCA_WORKTREE_ID"]
+    mine = {url_origin(conf["public_url"]), url_origin(serve.ask_base_url(conf))} - {None}
+    listed, error = orca_run(cli, ["tab", "list", "--worktree", worktree])
+    if listed is None:
+        log("Orca のブラウザのタブを確かめられなかったため、右に開かない: %s" % error)
+        return
+    for tab in listed.get("tabs") or []:
+        if not isinstance(tab, dict) or tab.get("loaded") is False:
+            continue  # Orca を起動し直した後で、まだ読み込んでいないタブは、新しい質問の資料へ移らない
+        if url_origin(str(tab.get("url") or "")) in mine:
+            log("Orca のブラウザで受け箱のページを開いているため、右に開かない（タブ %s）" % tab.get("browserPageId"))
+            return
+    page = "%s%s?k=%s" % (conf["public_url"], url, quote(conf["token"]))  # 合言葉付きで開き、そのタブで答えられるようにする
+    made, error = orca_run(cli, ["tab", "create", "--url", page, "--split", "right", "--worktree", worktree])
+    if made is None:
+        log("Orca の端末の右に資料を開けなかった: %s" % error)
+    else:
+        log("Orca の端末の右に資料を開いた（タブ %s）" % made.get("browserPageId"))
 
 
 def configured_mode():
@@ -147,11 +228,12 @@ def logger(home):
     return log
 
 
-def register_ask(home, conf, mode, body, log):
-    """質問を配信サーバーに登録する。ページに出せないときは None（いつもどおりターミナルに任せる）。"""
+def register_ask(home, conf, mode, body, log, show=False):
+    """質問を配信サーバーに登録する。ページに出せないときは None（いつもどおりターミナルに任せる）。
+    show（Orca の端末の右にページを開く）なら、ページを開いている人がいなくても登録する。"""
     import serve
     try:
-        if mode == "open":
+        if mode == "open" and not show:
             # 受け箱か質問の資料を開いている人がいるときだけページに出す。いなければすぐターミナルに任せる
             ping = serve.ask_ping(conf)
             if not ping or not ping.get("viewers"):
@@ -175,7 +257,8 @@ def page_ask(home, conf, mode, questions, extra, answered, log):
     import serve
     body = {"questions": questions, "wait": conf["wait"], "build": conf["build"]}
     body.update(extra)
-    reg = register_ask(home, conf, mode, body, log)
+    show = orca_split_wanted(conf)
+    reg = register_ask(home, conf, mode, body, log, show)
     if reg is None:
         return False
     doc, url = reg["doc"], "%s%s" % (conf["public_url"], reg["url"])
@@ -214,6 +297,9 @@ def page_ask(home, conf, mode, questions, extra, answered, log):
             signal.signal(sig, stopped)
     log("質問をページに出した: %s" % url)
     orca_mark(True)  # Orca の端末なら、質問したワークツリーに未読の印を付ける
+    if show:
+        # 開くのを待たずに、答えを待ち始める（Orca が応えなくても、待つ間の問い合わせを止めない）
+        threading.Thread(target=orca_show, args=(home, conf, quote(reg["url"]), log), daemon=True).start()
     path = "/__qa/ask-status?doc=" + quote(doc)
     deadline = time.time() + int(conf["wait"])
     misses, seen_viewer = 0, time.time()
