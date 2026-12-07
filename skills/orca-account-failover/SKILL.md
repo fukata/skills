@@ -27,14 +27,16 @@ Claude Code の `StopFailure` hook として動く。Orca の端末で動く対�
 - Orca が、管理アカウントごとの設定フォルダ（`~/.config/orca/claude-profiles/<アカウントID>/home`）を作り、
   端末に `CLAUDE_CONFIG_DIR` と `ORCA_CLAUDE_PROFILE_POINTER` を渡す版であること。渡さない Orca では何もしない
 - Claude Code のネイティブ版（プロセス名が `claude`）
+- Node.js 18 以降（hook から `node` を起動するため、Claude Code の PATH に必要）
 - Python 3（登録・解除のスクリプトが使う。標準ライブラリだけで動く）
 
-Orca 1.4.240 / Claude Code 2.1.310 で確認している。
+Orca は `account list`・`account select --agent claude --account <ID|system>`・`terminal send` の公開 CLI に対応した版が必要。
+古い `runtime-client.js` や Electron の配置には依存しない。旧版で `account select` が無い場合は Orca を更新する。
 
 ## 導入
 
 ```bash
-orca account list          # 管理アカウントの一覧（System Default はこの一覧に含まれない）
+orca-ide account list --json  # Linux の管理アカウント一覧（System Default は別フィールド）
 bash <skill>/setup.sh      # ~/.claude/settings.json の hooks.StopFailure（matcher: rate_limit）に登録する
 ```
 
@@ -47,6 +49,12 @@ bash <skill>/setup.sh      # ~/.claude/settings.json の hooks.StopFailure（mat
 このパスは変わらないので、更新のたびに登録し直す必要は無い。
 
 新しく起動するセッションから有効になる。
+
+CLI は `ORCA_CLI_COMMAND`、`ORCA_DEV_REPO_ROOT` がある場合の `orca-dev`、
+`${XDG_CONFIG_HOME:-$HOME/.config}/orca/cli/bin/orca`、PATH 上の `orca-ide` の順で選ぶ。
+`ORCA_CLI_COMMAND` は引数を含めず実行ファイルのパスを指定する。選んだ CLI が失敗しても、別の Orca へは切り替えない。
+Linux のスクリーンリーダーを誤起動しないよう、PATH 上の裸の `orca` は使わない。
+旧設定の `ORCA_CLI_DIR` は使わない。CLI を指定する場合は `ORCA_CLI_COMMAND` に変更する。
 
 ## 解除
 
@@ -123,7 +131,7 @@ Orca のデータディレクトリを変更している場合は、hook の環�
 退避ファイルがない・読めない・認証情報が不足している場合は候補に含めない。
 認証情報は読み取りだけに使い、内容をログへ記録しない。
 復帰では、`CLAUDE_CONFIG_DIR` を外して（利用者が自分で指定していたフォルダがあれば、Orca が渡す
-`ORCA_CLAUDE_USER_CONFIG_DIR` に戻して）再開し、Orca の `accounts.selectClaude` に `accountId: null` を渡す。
+`ORCA_CLAUDE_USER_CONFIG_DIR` に戻して）再開し、CLI の `account select --agent claude --account system` で選択を戻す。
 
 アカウントのメールと組織の組合せをハッシュで識別し、認証先が変わった場合は以前の制限記録を外す。
 トークン更新だけでは識別情報は変わらない。旧形式の記録は保持し、下記の限定的な再試行で確認する。
@@ -146,16 +154,16 @@ Orca のデータディレクトリを変更している場合は、hook の環�
   どちらもそのフォルダで再開すると認証で失敗する。
 - **上限が解ける時刻は文面から読む**（`resets 6:50pm (Asia/Tokyo)` など）。読めなければ 1 時間だけ上限中として扱う。
 - **切替先がすべて上限中なら、古い記録を限定的に試し直す。** 最後の制限検出から30分以上経過した別アカウントのうち、最も古いものを一つ選ぶ。
-  ホスト全体で30分に1回までとし、既存の排他ロック内で判定・予約する。切替 RPC が失敗しても次の試行まで待つ。
+  ホスト全体で30分に1回までとし、既存の排他ロック内で判定・予約する。切替 CLI が失敗しても次の試行まで待つ。
   再開しただけでは利用可能と確定せず、制限記録を保持したまま `probe.pending` にする。
   試している間に止まった別のセッションも、そのアカウントへ移す。そのアカウントで止まったら記録を更新する。
-  条件を満たす候補がなければ Claude Code 標準の自動継続を待つ。使用量 API の照会は行わない。
+  条件を満たす候補がなければ Claude Code 標準の自動継続を待つ。この hook 自身は使用量 API を呼ばず、制限記録で判断する。`account list` に伴う使用量の取得は Orca 側の実装に従う。
 - **同じセッションの再開は 30 分に（アカウント数 + 2）回まで。**
 
 ## 制約
 
-- Orca の選択を変える `accounts.selectClaude` は、`orca` CLI に無い Orca の内部 RPC である。
-  Orca の更新で名前や引数が変わると選択の変更に失敗する（`error` として記録し、再開は続ける）。
+- CLI の実行は 1 回あたり 30 秒で打ち切る。一覧取得に失敗した場合は元のセッションを停止しない。
+  選択の変更に失敗した場合は `error` として記録し、選んだ設定フォルダでの再開は続ける。
 - アカウントのフォルダの場所（`claude-profiles/<アカウントID>/home`）と、`claude` 関数の差し替えの規則は
   Orca 1.4.240 の実装に合わせている。Orca が変えると、アカウントを特定できず（`unknown-config-dir`）何もしなくなる。
 - 対象は Orca の端末で動く対話セッションだけ。`claude -p`、Orca の外のセッション、プロセス名が `claude` でない
@@ -173,7 +181,7 @@ Orca のデータディレクトリを変更している場合は、hook の環�
 
 ```bash
 bash <skill>/tests/run.sh                 # 下の 3 つをまとめて実行する
-node --test <skill>/tests/*.test.js       # 判定・設定フォルダとアカウントの対応・System Default の候補追加と切替 RPC
+node --test <skill>/tests/*.test.js       # 判定・設定フォルダとアカウントの対応・System Default の候補追加・公開 CLI・hook 起動
 bash <skill>/tests/resume.test.sh         # 選んだ設定フォルダで claude を起動し直す（claude は代役）
 bash <skill>/tests/settings.test.sh       # 登録・解除（一時ディレクトリで実行し、実際の設定には触れない）
 ```

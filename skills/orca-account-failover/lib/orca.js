@@ -1,6 +1,5 @@
 'use strict';
-// Orca の runtime とのやり取り。worker.js は Orca の Electron を ELECTRON_RUN_AS_NODE=1 で起動して動かす
-// （orca CLI と同じ起動方法）ので、CLI の場所は process.execPath から辿れる。
+// 公開 CLI を使う。Orca の内部モジュールや配布時のディレクトリ構成には依存しない。
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -11,27 +10,37 @@ const { spawnSync } = require('node:child_process');
 
 const CLI_TIMEOUT_MS = 30_000;
 
-function resolveCliDir() {
-  if (process.env.ORCA_CLI_DIR) {
-    return process.env.ORCA_CLI_DIR;
-  }
-  const execDir = path.dirname(process.execPath);
-  const candidates = [
-    // Linux / Windows: <app>/resources/app.asar.unpacked
-    path.join(execDir, 'resources', 'app.asar.unpacked', 'out', 'cli'),
-    // macOS: <app>.app/Contents/MacOS/<bin> と <app>.app/Contents/Resources
-    path.join(execDir, '..', 'Resources', 'app.asar.unpacked', 'out', 'cli')
-  ];
-  const found = candidates.find((dir) => fs.existsSync(path.join(dir, 'runtime-client.js')));
-  if (!found) {
-    throw new Error(`Orca CLI directory not found near ${process.execPath} (set ORCA_CLI_DIR)`);
-  }
-  return found;
+function resolveCliCommand(env = process.env) {
+  // 明示された CLI が壊れていても別の Orca に切り替えない。
+  if (env.ORCA_CLI_COMMAND) return env.ORCA_CLI_COMMAND;
+  if (env.ORCA_DEV_REPO_ROOT) return 'orca-dev';
+  const wrapper = path.join(env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'orca', 'cli', 'bin', 'orca');
+  if (fs.existsSync(wrapper)) return wrapper;
+  // Linux の /usr/bin/orca はスクリーンリーダーなので起動しない。
+  return 'orca-ide';
 }
 
-function createClient() {
-  const { RuntimeClient } = require(path.join(resolveCliDir(), 'runtime-client.js'));
-  return new RuntimeClient();
+function createClient({ env = process.env } = {}) {
+  const command = resolveCliCommand(env);
+  function call(args) {
+    const response = runOrcaCli(args, { command, env });
+    if (!response.ok) throw new Error(`Orca CLI failed (${command}): ${response.stderr.trim().slice(0, 500)}`);
+    let parsed;
+    try {
+      parsed = JSON.parse(response.stdout);
+    } catch {
+      throw new Error(`Orca CLI returned invalid JSON (${command})`);
+    }
+    if (parsed.ok !== true || !parsed.result) {
+      throw new Error(`Orca CLI request failed (${command})`);
+    }
+    return parsed.result;
+  }
+  return {
+    listAccounts: async () => call(['account', 'list', '--json']),
+    selectAccount: async (accountId) => call(['account', 'select', '--agent', 'claude',
+      '--account', accountId ?? 'system', '--json'])
+  };
 }
 
 function readSystemDefault(snapshotPath) {
@@ -62,8 +71,7 @@ function systemDefaultSnapshotPath() {
  *   （SYSTEM_DEFAULT_KEY、同じ認証先の管理アカウント、退避した認証情報が読めなければ null）
  */
 async function listClaudeAccounts(client, { snapshotPath = systemDefaultSnapshotPath() } = {}) {
-  // refreshUsage: false — 使用量は判定に使わない。取得側がレート制限に掛かっていると待たされるだけになる
-  const { result } = await client.call('accounts.list', { refreshUsage: false });
+  const result = await client.listAccounts();
   const claude = result?.claude;
   if (!claude || !Array.isArray(claude.accounts)) {
     throw new Error(`accounts.list returned unexpected shape: ${JSON.stringify(Object.keys(result ?? {}))}`);
@@ -99,19 +107,15 @@ async function listClaudeAccounts(client, { snapshotPath = systemDefaultSnapshot
   };
 }
 
-/**
- * Orca の選択中の Claude アカウントを切り替える。Orca 1.4.240 では、選択を保存し、選択中のフォルダの場所を
- * 書いたファイル（claude-profiles/selected-host）を書き換えるだけで、動いている claude のアカウントは変わらない。
- * accounts.selectClaude は orca CLI に無い内部 RPC（Orca 1.4.220 で確認。モバイルアプリのアカウント切替が使う）。
- * Orca の更新で名前や引数が変わると、ここが失敗する。
- */
+// 選択後に一覧を読み直す。既存セッションの移動は worker.js が対象の端末だけに行う。
 async function selectClaudeAccount(client, accountId) {
   const selectedId = accountId === SYSTEM_DEFAULT_KEY ? null : accountId;
-  await client.call('accounts.selectClaude', { accountId: selectedId });
+  await client.selectAccount(selectedId);
   // 戻り値の形に頼らず、一覧を取り直して切り替わったことを確かめる
-  const { activeId } = await listClaudeAccounts(client);
+  const result = await client.listAccounts();
+  const activeId = result?.claude?.activeAccountId;
   if (activeId !== selectedId) {
-    throw new Error(`accounts.selectClaude did not take effect (active=${activeId}, expected=${accountId})`);
+    throw new Error(`Orca account select did not take effect (active=${activeId}, expected=${accountId})`);
   }
 }
 
@@ -119,11 +123,15 @@ async function selectClaudeAccount(client, accountId) {
  * orca CLI を実行する
  * @returns {{ok: boolean, stdout: string, stderr: string}}
  */
-function runOrcaCli(args) {
-  const result = spawnSync(process.execPath, [path.join(resolveCliDir(), 'index.js'), ...args], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+function runOrcaCli(args, { env = process.env, command = resolveCliCommand(env), timeout = CLI_TIMEOUT_MS } = {}) {
+  const cliEnv = { ...env };
+  for (const name of ['NODE_OPTIONS', 'NODE_REPL_EXTERNAL_MODULE', 'ELECTRON_RUN_AS_NODE', 'BUN_OPTIONS']) {
+    delete cliEnv[name];
+  }
+  const result = spawnSync(command, args, {
+    env: cliEnv,
     encoding: 'utf8',
-    timeout: CLI_TIMEOUT_MS
+    timeout
   });
   return {
     ok: !result.error && result.status === 0,
@@ -132,4 +140,4 @@ function runOrcaCli(args) {
   };
 }
 
-module.exports = { createClient, listClaudeAccounts, selectClaudeAccount, runOrcaCli };
+module.exports = { resolveCliCommand, createClient, listClaudeAccounts, selectClaudeAccount, runOrcaCli };

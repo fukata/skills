@@ -18,10 +18,10 @@ function fixture(t, snapshot, accounts = ACCOUNTS) {
   const snapshotPath = path.join(dir, 'snapshot.json');
   if (snapshot !== undefined) fs.writeFileSync(snapshotPath, snapshot);
   const calls = [];
-  const client = { async call(method, params) {
-    calls.push({ method, params });
-    return { result: { claude: { activeAccountId: 'team', accounts } } };
-  } };
+  const client = {
+    async listAccounts() { return { claude: { activeAccountId: 'team', accounts } }; },
+    async selectAccount(accountId) { calls.push({ accountId }); }
+  };
   return { client, snapshotPath, calls };
 }
 const snapshot = (organizationUuid = 'personal-org') => JSON.stringify({
@@ -75,16 +75,18 @@ for (const [name, value] of [['未保存', undefined], ['破損', '{'], ['空', 
 }
 
 for (const target of [SYSTEM_DEFAULT_KEY, 'team']) {
-  test(`${target} の切替は RPC と切替後の一覧で確認する`, async () => {
+  test(`${target} の切替は CLI と切替後の一覧で確認する`, async () => {
     const selectedId = target === SYSTEM_DEFAULT_KEY ? null : target;
     const calls = [];
-    const client = { async call(method, params) {
-      calls.push({ method, params });
-      return { result: { claude: { activeAccountId: selectedId, accounts: [] } } };
-    } };
+    const client = {
+      async selectAccount(accountId) { calls.push({ accountId }); },
+      async listAccounts() {
+        calls.push('list');
+        return { claude: { activeAccountId: selectedId, accounts: [] } };
+      }
+    };
     await selectClaudeAccount(client, target);
-    assert.deepEqual(calls[0], { method: 'accounts.selectClaude', params: { accountId: selectedId } });
-    assert.equal(calls[1].method, 'accounts.list');
+    assert.deepEqual(calls, [{ accountId: selectedId }, 'list']);
   });
 }
 

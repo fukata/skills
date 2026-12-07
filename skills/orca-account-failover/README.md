@@ -31,9 +31,12 @@ npx skills remove -g orca-account-failover
 - Linux（`/proc` と `setsid` を使います）
 - Orca デスクトップアプリ。切替可能な Claude の認証先が 2 つ以上要ります。アカウントごとの設定フォルダ（`~/.config/orca/claude-profiles/`）を使う版が必要です
 - Claude Code のネイティブ版
+- Node.js 18 以降（Claude Code の PATH から `node` を起動できること）
 - Python 3（登録・解除のスクリプトが使います。標準ライブラリだけで動きます）
 
-Orca 1.4.240 / Claude Code 2.1.310 で確認しています。
+Orca は公開 CLI の `account list`・`account select`・`terminal send` に対応した版が必要です。
+`ORCA_CLI_COMMAND` を優先して使い、旧版の Electron や `runtime-client.js` の配置には依存しません。
+CLI の選び方と旧設定からの移行は [SKILL.md](SKILL.md#導入) を参照してください。
 
 ## 使い方
 
