@@ -2827,20 +2827,94 @@ class AskAlertsTest(ServeTestBase):
         self.assertEqual(self.answer_first(proc), "案A")
         self.assertEqual(self.read_log("orca").count("tab create"), 1)
 
-    def test_leaves_an_open_page_alone(self):
-        # 受け箱か質問の資料を Orca のブラウザで開いていれば、そのページが新しい質問の資料へ移るので、何も開かない
+    def hook_said(self, text, timeout=10):
+        """フックが Orca の右に開くかを決めて ask-hook.log に書くまで待つ（開くスレッドは、答えるとフックごと終わるため）。"""
+        path = os.path.join(self.home, "ask-hook.log")
+        end = time.time() + timeout
+        while time.time() < end and text not in (open(path, encoding="utf-8").read() if os.path.exists(path) else ""):
+            time.sleep(0.1)
+        log = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+        open(path, "w").close()
+        return log
+
+    def orca_terminal_that_opens(self):
+        """Orca の端末で動いているようにする。代役の orca は、tab create で開いたタブ（page-1、page-2 …）を tab list に足す。"""
+        self.orca_terminal([])
+        self.fake("orca", 'echo "$@" >> %s/orca.log\n'
+                          'case "$1 $2" in\n'
+                          '  "tab list") cat %s/tabs.json ;;\n'
+                          '  "tab create") n=$(grep -c "^tab create" %s/orca.log)\n'
+                          '                python3 -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); '
+                          'd[\'result\'][\'tabs\'].append({\'browserPageId\': sys.argv[2], \'url\': sys.argv[3]}); '
+                          'json.dump(d, open(p, \'w\'))" %s/tabs.json "page-$n" "$4"\n'
+                          '                echo "{\\"ok\\": true, \\"result\\": {\\"browserPageId\\": \\"page-$n\\"}}" ;;\n'
+                          'esac\n' % (self.tmp, self.tmp, self.tmp, self.tmp))
+
+    def test_leaves_the_page_beside_this_terminal_alone(self):
+        # この端末の右に開いたページが残っていれば、そのページが新しい質問の資料へ移るので、何も開かない
         self.start()
         self.auto()
-        for url in ("http://localhost:%d/__qa/inbox" % self.port, "http://LOCALHOST:%d/20261208-000000-abc/" % self.port):
-            open(os.path.join(self.tmp, "orca.log"), "w").close()
-            self.orca_terminal([{"browserPageId": "ve", "url": url}])
+        self.orca_terminal_that_opens()
+        proc = self.run_hook()
+        self.hook_said("右に資料を開いた")
+        self.assertEqual(self.answer_first(proc), "案A")
+        proc = self.run_hook()
+        self.assertIn("この端末の右に開いた受け箱のページがあるため、右に開かない（タブ page-1）",
+                      self.hook_said("右に開かない"))
+        self.assertEqual(self.answer_first(proc), "案A")
+        self.assertEqual(self.read_log("orca").count("tab create"), 1)
+
+    def test_opens_beside_this_terminal_when_the_page_is_beside_another(self):
+        # 同じワークツリーの別の端末（別のタブ）の右に開いたページは、この端末からは見えないので、この端末の右に開く
+        self.start()
+        self.auto()
+        self.orca_terminal_that_opens()
+        proc = self.run_hook()
+        self.hook_said("右に資料を開いた")
+        self.assertEqual(self.answer_first(proc), "案A")
+        os.environ["ORCA_TERMINAL_HANDLE"] = "term_2"
+        proc = self.run_hook()
+        self.assertIn("右に資料を開いた（タブ page-2）", self.hook_said("右に資料を開いた"))
+        self.assertEqual(self.answer_first(proc), "案A")
+        # 端末ごとに覚えている。どちらの端末でも、次の質問ではもう開かない
+        for handle in ("term_1", "term_2"):
+            os.environ["ORCA_TERMINAL_HANDLE"] = handle
             proc = self.run_hook()
-            self.wait_log("orca", "tab list")
+            self.hook_said("右に開かない")
             self.assertEqual(self.answer_first(proc), "案A")
-            self.assertNotIn("tab create", self.read_log("orca"))
+        self.assertEqual(self.read_log("orca").count("tab create"), 2)
+
+    def test_opens_again_when_the_page_beside_this_terminal_is_gone(self):
+        # この端末の右のページを閉じたか、ほかのサイトへ移ったか、Orca を起動し直してまだ読み込んでいなければ、また開く
+        self.start()
+        self.auto()
+        self.orca_terminal_that_opens()
+        proc = self.run_hook()
+        self.hook_said("右に資料を開いた")
+        self.assertEqual(self.answer_first(proc), "案A")
+        page = json.load(open(os.path.join(self.tmp, "tabs.json")))["result"]["tabs"][0]["url"]
+        # 2 回目からは、直前に開いた page-n が閉じた・移った・読み込んでいない
+        for n, tabs in enumerate(([], [{"browserPageId": "page-2", "url": "http://localhost:3000/"}],
+                                  [{"browserPageId": "page-3", "url": page, "loaded": False}]), 1):
+            with open(os.path.join(self.tmp, "tabs.json"), "w") as f:
+                json.dump({"ok": True, "result": {"tabs": tabs}}, f)
+            proc = self.run_hook()
+            self.hook_said("右に資料を開いた")
+            self.assertEqual(self.answer_first(proc), "案A")
+        self.assertEqual(self.read_log("orca").count("tab create"), 4)
+
+    def test_opens_beside_this_terminal_even_if_the_inbox_is_open_by_hand(self):
+        # 手で開いた受け箱や質問の資料は、どの端末の右にあるか分からないので数えず、この端末の右に開く
+        self.start()
+        self.auto()
+        self.orca_terminal([{"browserPageId": "inbox", "url": "http://localhost:%d/__qa/inbox" % self.port},
+                            {"browserPageId": "doc", "url": "http://LOCALHOST:%d/20261208-000000-abc/" % self.port}])
+        proc = self.run_hook()
+        self.assertIn("右に資料を開いた（タブ page-new）", self.hook_said("右に資料を開いた"))
+        self.assertEqual(self.answer_first(proc), "案A")
 
     def test_two_questions_at_once_open_one_page(self):
-        # 同じワークツリーの 2 つのセッションが同時に質問しても、右に開くのは 1 つ（もう 1 つは開いたページが移る）
+        # 同じ端末から同時に 2 つ質問が来ても、右に開くのは 1 つ（もう 1 つは開いたページが移る）
         self.start()
         self.auto()
         self.orca_terminal([])
@@ -2848,7 +2922,7 @@ class AskAlertsTest(ServeTestBase):
         self.fake("orca", 'echo "$@" >> %s/orca.log\n'
                           'case "$1 $2" in\n'
                           '  "tab list") sleep 1; cat %s/tabs.json ;;\n'
-                          '  "tab create") printf \'{"ok": true, "result": {"tabs": [{"url": "%%s"}]}}\' "$4" > %s/tabs.json\n'
+                          '  "tab create") printf \'{"ok": true, "result": {"tabs": [{"browserPageId": "page-new", "url": "%%s"}]}}\' "$4" > %s/tabs.json\n'
                           '                echo \'{"ok": true, "result": {"browserPageId": "page-new"}}\' ;;\n'
                           'esac\n' % (self.tmp, self.tmp, self.tmp))
         procs = [self.run_hook(), self.run_hook()]

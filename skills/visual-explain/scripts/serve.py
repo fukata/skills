@@ -59,7 +59,7 @@ SKILL_MD = os.path.join(SKILL_DIR, "SKILL.md")
 TEMPLATE = os.path.join(SKILL_DIR, "assets", "explanation.html")
 BUILD_PROMPT = os.path.join(SKILL_DIR, "assets", "ask", "build-prompt.md")
 SERVE_PY = os.path.abspath(__file__)
-VERSION = "1.6.0"  # 常駐の配信サーバーはこれより古い版なら起動し直す。serve.py・ask_hook.py・assets を変えたら上げる
+VERSION = "1.6.1"  # 常駐の配信サーバーはこれより古い版なら起動し直す。serve.py・ask_hook.py・assets を変えたら上げる
 ASK_CHILD_ENV = "VISUAL_EXPLAIN_ASK_CHILD"  # 配信サーバーが動かす claude -p の印。フックはこの中の質問を扱わない
 
 QA_DIR = "qa"                 # 資料フォルダの中で質問と回答を置くフォルダ。静的配信では返さない
@@ -2723,8 +2723,8 @@ def ask_config_main(args):
         print("Orca: %s" % (
             "端末の右に資料を開かない（--orca-split off）" if conf["orca_split"] == "off" else
             "端末の右に資料を開かない（--mode open は、開いているページがあるときだけページに出すため）" if conf["mode"] == "open" else
-            "Orca の端末で質問が来たら、その端末の右に資料を開く（そのワークツリーの Orca のブラウザで受け箱か"
-            "質問の資料を開いていれば開かない。--orca-split off で止める）"))
+            "Orca の端末で質問が来たら、その端末の右に資料を開く（その端末の右に前に開いた資料が残っていれば"
+            "開かない。--orca-split off で止める）"))
     foreign = not running and conf["mode"] != "off" and ask_probe(conf) == "foreign"
     print("配信サーバー: %s" % ("動いている（%s）" % ask_base_url(conf) if running else
                                "起動できない（%s を別の配信サーバーが使っている。--port で別のポートにする）"
