@@ -17,8 +17,8 @@
     表す {"fallback": true} を返す（true なら plugin がいつもどおりターミナルの質問画面を出す）。
     既定（auto）では、受け箱を一度でも開いたことがあれば常にページで待ち（always）、無ければ受け箱か質問の資料を
     ブラウザで開いているときだけページに出す（open。開いていなければすぐ終える）。off なら何もしない。
-    Orca の端末で動いていれば（auto・always のとき）、質問の資料を端末の右に開く。そのワークツリーの Orca のブラウザで
-    受け箱か質問の資料を既に開いていれば開かない（そのページが新しい質問の資料へ移る）。ask-config --orca-split off で止める。
+    Orca の端末で動いていれば（auto・always のとき）、質問の資料を端末の右に開く。その端末の右に前に開いた受け箱か
+    質問の資料が残っていれば開かない（そのページが新しい質問の資料へ移る）。ask-config --orca-split off で止める。
     設定は serve.py ask-config で変える。
   セッションの開始（--session-start）: 使う設定なら、常駐の配信サーバーが動いていなければ起動する（待たない）。
 
@@ -108,41 +108,68 @@ def orca_run(cli, args, timeout=15):
 
 
 def orca_show(home, conf, url, log):
-    """Orca の端末の右に、質問の資料を開く（Orca のブラウザは、資料を手元の Client の画面で描く）。このワークツリーの
-    Orca のブラウザで受け箱の配信サーバーのページ（受け箱か質問の資料）を既に開いていれば、何もしない（そのページが
-    新しい質問の資料へ自分で移る）。ほかのタブ・ページには触れない。"""
+    """Orca の端末の右に、質問の資料を開く（Orca のブラウザは、資料を手元の Client の画面で描く）。この端末の右に前に
+    開いた受け箱の配信サーバーのページ（受け箱か質問の資料）が残っていれば、何もしない（そのページが新しい質問の
+    資料へ自分で移る）。ほかのタブ・ページには触れない。"""
     import serve
     try:
-        # 同じワークツリーの 2 つのセッションが同時に質問しても、確かめてから開くまでを 1 つずつにして、2 つ開かない
+        # 同じ端末から同時に質問が来ても、確かめてから開くまでを 1 つずつにして、2 つ開かない
         with open(os.path.join(home, "orca-split.lock"), "a") as lock:
             if serve.fcntl:
                 serve.fcntl.flock(lock.fileno(), serve.fcntl.LOCK_EX)
-            orca_open_once(conf, url, log)
+            orca_open_once(home, conf, url, log)
     except OSError as e:
         log("Orca の端末の右に資料を開けなかった: %s" % e)
 
 
-def orca_open_once(conf, url, log):
+def read_orca_pages(home):
+    """端末ごとに、その端末の右に開いたページ。{端末の handle: {"page": browserPageId, "worktree": ワークツリーの ID}}"""
+    try:
+        with open(os.path.join(home, "orca-split.json"), encoding="utf-8") as f:
+            pages = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {h: p for h, p in pages.items() if isinstance(p, dict)} if isinstance(pages, dict) else {}
+
+
+def write_orca_pages(home, pages):
+    path = os.path.join(home, "orca-split.json")
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(pages, f, ensure_ascii=False, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def orca_open_once(home, conf, url, log):
+    """同じワークツリーでも、別の端末（別のタブ）の右のページや、手で開いたページは、この端末からは見えないことが
+    あるので数えない。この端末の右に開いたページだけを、端末ごとに覚えて数える。"""
     import serve
     cli = orca_cli()
-    worktree = "id:" + os.environ["ORCA_WORKTREE_ID"]
+    handle = os.environ["ORCA_TERMINAL_HANDLE"]
+    worktree_id = os.environ["ORCA_WORKTREE_ID"]
+    worktree = "id:" + worktree_id
     mine = {url_origin(conf["public_url"]), url_origin(serve.ask_base_url(conf))} - {None}
     listed, error = orca_run(cli, ["tab", "list", "--worktree", worktree])
     if listed is None:
         log("Orca のブラウザのタブを確かめられなかったため、右に開かない: %s" % error)
         return
-    for tab in listed.get("tabs") or []:
-        if not isinstance(tab, dict) or tab.get("loaded") is False:
-            continue  # Orca を起動し直した後で、まだ読み込んでいないタブは、新しい質問の資料へ移らない
-        if url_origin(str(tab.get("url") or "")) in mine:
-            log("Orca のブラウザで受け箱のページを開いているため、右に開かない（タブ %s）" % tab.get("browserPageId"))
-            return
+    tabs = {str(t.get("browserPageId")): t for t in listed.get("tabs") or [] if isinstance(t, dict)}
+    # このワークツリーで閉じたページの分は忘れる
+    pages = {h: p for h, p in read_orca_pages(home).items() if p.get("worktree") != worktree_id or p.get("page") in tabs}
+    beside = tabs.get(str((pages.get(handle) or {}).get("page")))
+    # Orca を起動し直した後で、まだ読み込んでいないタブと、ほかのサイトへ移ったタブは、新しい質問の資料へ移らない
+    if beside and beside.get("loaded") is not False and url_origin(str(beside.get("url") or "")) in mine:
+        log("この端末の右に開いた受け箱のページがあるため、右に開かない（タブ %s）" % beside.get("browserPageId"))
+        write_orca_pages(home, pages)
+        return
     page = "%s%s?k=%s" % (conf["public_url"], url, quote(conf["token"]))  # 合言葉付きで開き、そのタブで答えられるようにする
     made, error = orca_run(cli, ["tab", "create", "--url", page, "--split", "right", "--worktree", worktree])
     if made is None:
         log("Orca の端末の右に資料を開けなかった: %s" % error)
     else:
         log("Orca の端末の右に資料を開いた（タブ %s）" % made.get("browserPageId"))
+        if made.get("browserPageId"):
+            pages[handle] = {"page": str(made["browserPageId"]), "worktree": worktree_id}
+    write_orca_pages(home, pages)
 
 
 def configured_mode():
