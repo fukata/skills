@@ -40,7 +40,7 @@ Client側のブラウザで開く（A: URLを入力、B: ファイル一覧か�
 
 ### `tab create` の描画場所
 
-Orca 1.4.295 では、ウィンドウの無いServe（`ORCA status --json` の `app.desktopWindowStatus` が `blocked`）で `ORCA tab create --url <URL>` を実行すると、そのホストのタブを映しているClientのOrcaでタブが開き、Clientで描画された（CPU数はClientの8、Serveの `nproc` は32）。`--split right` を付けると、呼んだ端末の右の区画に開き、フォーカスは端末に残る。開けるのは http(s) のURLだけで、`file://` や `data:` は断られる（`--headless` を付けるとServeのヘッドレスのブラウザで開き、誰にも見えない）。エージェントの質問は、この方法で端末の右に開く（[ask.md](ask.md) の「Orca の端末の右に開く」）。
+Orca 1.4.295 では、ウィンドウの無いServe（`ORCA status --json` の `app.desktopWindowStatus` が `blocked`）で `ORCA tab create --url <URL>` を実行すると、そのホストのタブを映しているClientのOrcaでタブが開き、Clientで描画された（CPU数はClientの8、Serveの `nproc` は32）。`--split right` を付けると呼んだ端末の右の区画に開いたこともあるが（2026-12-08 01:42）、ランタイムを起動し直した後（2026-12-08 06:10 以降）は分割されず、端末と同じタブの並びの裏に開いた（ランタイムが Client に開かせる経路では、`splitFromTabId` を受け取るだけで使っていない）。`--focus` を付けると前面に出る（`tab switch --page <ID> --focus` でも前面に出せる）。前面に出たかは、タブで `ORCA eval --page <ID> --expression 'innerWidth'` を見て判別できる（一度も表示されていないタブは 1）。開けるのは http(s) のURLだけで、`file://` や `data:` は断られる（`--headless` を付けるとServeのヘッドレスのブラウザで開き、誰にも見えない）。エージェントの質問は、この方法で開いて前面に出す（[ask.md](ask.md) の「Orca のブラウザで開く」）。
 
 Orca 1.4.220 では、`tab create` で作ったタブはServe側のブラウザで描画され、画面がClientへ転送された（文字やSVGの線が荒く、スクロールや範囲選択も遅い）。版によって描画場所が違うので、人が読むタブを `tab create` で開いたら描画場所を確かめる。Serve側の描画なら、ユーザーにClient側で開いてもらう。
 

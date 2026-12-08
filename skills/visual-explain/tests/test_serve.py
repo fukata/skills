@@ -2784,7 +2784,7 @@ class AskAlertsTest(ServeTestBase):
             "どちらの案にしますか？": {"selected": ["案A"]}, "直す所は？": {"selected": ["フック"]}}})
         proc.communicate(timeout=15)
         self.assertIn("--read --json", self.wait_log("orca", "--read"))
-        self.assertNotIn("tab ", self.read_log("orca"))  # 端末が無い（Orca の chat UI）なら、右に開かない
+        self.assertNotIn("tab ", self.read_log("orca"))  # 端末が無い（Orca の chat UI）なら、資料を開かない
 
     def orca_terminal(self, tabs):
         """Orca の端末で動いているようにする。代役の orca は、tab list に tabs を返し、tab create を受け付ける。"""
@@ -2794,6 +2794,7 @@ class AskAlertsTest(ServeTestBase):
                           'case "$1 $2" in\n'
                           '  "tab list") cat %s/tabs.json ;;\n'
                           '  "tab create") echo \'{"ok": true, "result": {"browserPageId": "page-new"}}\' ;;\n'
+                          '  "tab switch") echo \'{"ok": true, "result": {}}\' ;;\n'
                           'esac\n' % (self.tmp, self.tmp))
         os.environ["ORCA_WORKTREE_ID"] = "repo-1::/work/tree"
         os.environ["ORCA_CLI_BIN_DIR"] = self.bin
@@ -2811,9 +2812,9 @@ class AskAlertsTest(ServeTestBase):
         out, _ = proc.communicate(timeout=15)
         return json.loads(out)["hookSpecificOutput"]["updatedInput"]["answers"]["どちらの案にしますか？"]
 
-    def test_opens_the_question_beside_the_orca_terminal(self):
+    def test_opens_the_question_in_the_orca_browser(self):
         self.start()
-        self.auto()  # 受け箱を開いたことが無く、ページを開いている人もいないが、Orca の端末なら右に開いて待つ
+        self.auto()  # 受け箱を開いたことが無く、ページを開いている人もいないが、Orca の端末なら開いて待つ
         base = "http://localhost:%d" % self.port
         self.orca_terminal([{"browserPageId": "app", "url": "http://localhost:3000/"},
                             # Orca を起動し直した後の、まだ読み込んでいないタブは、新しい質問の資料へ移らない
@@ -2822,13 +2823,13 @@ class AskAlertsTest(ServeTestBase):
         doc = self.first_doc()
         log = self.wait_log("orca", "tab create")
         self.assertIn("tab list --worktree id:repo-1::/work/tree --json", log)
-        self.assertIn("tab create --url %s/%s?k=%s --split right --worktree id:repo-1::/work/tree --json"
+        self.assertIn("tab create --url %s/%s?k=%s --split right --focus --worktree id:repo-1::/work/tree --json"
                       % (base, doc, TOKEN), log)
         self.assertEqual(self.answer_first(proc), "案A")
         self.assertEqual(self.read_log("orca").count("tab create"), 1)
 
     def hook_said(self, text, timeout=10):
-        """フックが Orca の右に開くかを決めて ask-hook.log に書くまで待つ（開くスレッドは、答えるとフックごと終わるため）。"""
+        """フックが Orca のブラウザで開くかを決めて ask-hook.log に書くまで待つ（開くスレッドは、答えるとフックごと終わるため）。"""
         path = os.path.join(self.home, "ask-hook.log")
         end = time.time() + timeout
         while time.time() < end and text not in (open(path, encoding="utf-8").read() if os.path.exists(path) else ""):
@@ -2848,49 +2849,67 @@ class AskAlertsTest(ServeTestBase):
                           'd[\'result\'][\'tabs\'].append({\'browserPageId\': sys.argv[2], \'url\': sys.argv[3]}); '
                           'json.dump(d, open(p, \'w\'))" %s/tabs.json "page-$n" "$4"\n'
                           '                echo "{\\"ok\\": true, \\"result\\": {\\"browserPageId\\": \\"page-$n\\"}}" ;;\n'
-                          'esac\n' % (self.tmp, self.tmp, self.tmp, self.tmp))
+                          '  "tab switch") if [ -e %s/switch-fails ]; then echo \'{"ok": false, "error": {"message": "gone"}}\'; exit 1; fi\n'
+                          '                echo \'{"ok": true, "result": {}}\' ;;\n'
+                          'esac\n' % (self.tmp, self.tmp, self.tmp, self.tmp, self.tmp))
 
-    def test_leaves_the_page_beside_this_terminal_alone(self):
-        # この端末の右に開いたページが残っていれば、そのページが新しい質問の資料へ移るので、何も開かない
+    def test_brings_the_page_from_this_terminal_to_the_front(self):
+        # この端末から前に開いたページが残っていれば、新しく開かずに前面に出す（そのページが新しい質問の資料へ移る）。
+        # 答えた後に端末へ戻ると、ページは端末の裏に回っているため
         self.start()
         self.auto()
         self.orca_terminal_that_opens()
         proc = self.run_hook()
-        self.hook_said("右に資料を開いた")
+        self.hook_said("前面に出した")
         self.assertEqual(self.answer_first(proc), "案A")
         proc = self.run_hook()
-        self.assertIn("この端末の右に開いた受け箱のページがあるため、右に開かない（タブ page-1）",
-                      self.hook_said("右に開かない"))
+        self.assertIn("この端末から開いた受け箱のページを前面に出した（タブ page-1）", self.hook_said("前面に出した"))
         self.assertEqual(self.answer_first(proc), "案A")
-        self.assertEqual(self.read_log("orca").count("tab create"), 1)
+        log = self.read_log("orca")
+        self.assertEqual(log.count("tab create"), 1)
+        self.assertIn("tab switch --page page-1 --focus --worktree id:repo-1::/work/tree --json", log)
 
-    def test_opens_beside_this_terminal_when_the_page_is_beside_another(self):
-        # 同じワークツリーの別の端末（別のタブ）の右に開いたページは、この端末からは見えないので、この端末の右に開く
+    def test_opens_a_new_page_when_the_old_one_cannot_come_to_the_front(self):
         self.start()
         self.auto()
         self.orca_terminal_that_opens()
         proc = self.run_hook()
-        self.hook_said("右に資料を開いた")
+        self.hook_said("前面に出した")
+        self.assertEqual(self.answer_first(proc), "案A")
+        open(os.path.join(self.tmp, "switch-fails"), "w").close()
+        proc = self.run_hook()
+        log = self.hook_said("資料を開いて前面に出した")
+        self.assertIn("前面に出せなかったため、新しく開く: gone", log)
+        self.assertIn("資料を開いて前面に出した（タブ page-2）", log)
+        self.assertEqual(self.answer_first(proc), "案A")
+
+    def test_opens_from_this_terminal_when_the_page_is_from_another(self):
+        # 同じワークツリーの別の端末（別のタブ）から開いたページは、どこにあるか分からないので、この端末から開く
+        self.start()
+        self.auto()
+        self.orca_terminal_that_opens()
+        proc = self.run_hook()
+        self.hook_said("前面に出した")
         self.assertEqual(self.answer_first(proc), "案A")
         os.environ["ORCA_TERMINAL_HANDLE"] = "term_2"
         proc = self.run_hook()
-        self.assertIn("右に資料を開いた（タブ page-2）", self.hook_said("右に資料を開いた"))
+        self.assertIn("資料を開いて前面に出した（タブ page-2）", self.hook_said("前面に出した"))
         self.assertEqual(self.answer_first(proc), "案A")
-        # 端末ごとに覚えている。どちらの端末でも、次の質問ではもう開かない
-        for handle in ("term_1", "term_2"):
+        # 端末ごとに覚えている。どちらの端末でも、次の質問では新しく開かず、その端末から開いたページを前面に出す
+        for handle, page in (("term_1", "page-1"), ("term_2", "page-2")):
             os.environ["ORCA_TERMINAL_HANDLE"] = handle
             proc = self.run_hook()
-            self.hook_said("右に開かない")
+            self.assertIn("を前面に出した（タブ %s）" % page, self.hook_said("前面に出した"))
             self.assertEqual(self.answer_first(proc), "案A")
         self.assertEqual(self.read_log("orca").count("tab create"), 2)
 
-    def test_opens_again_when_the_page_beside_this_terminal_is_gone(self):
-        # この端末の右のページを閉じたか、ほかのサイトへ移ったか、Orca を起動し直してまだ読み込んでいなければ、また開く
+    def test_opens_again_when_the_page_from_this_terminal_is_gone(self):
+        # この端末から開いたページを閉じたか、ほかのサイトへ移ったか、Orca を起動し直してまだ読み込んでいなければ、また開く
         self.start()
         self.auto()
         self.orca_terminal_that_opens()
         proc = self.run_hook()
-        self.hook_said("右に資料を開いた")
+        self.hook_said("前面に出した")
         self.assertEqual(self.answer_first(proc), "案A")
         page = json.load(open(os.path.join(self.tmp, "tabs.json")))["result"]["tabs"][0]["url"]
         # 2 回目からは、直前に開いた page-n が閉じた・移った・読み込んでいない
@@ -2899,22 +2918,24 @@ class AskAlertsTest(ServeTestBase):
             with open(os.path.join(self.tmp, "tabs.json"), "w") as f:
                 json.dump({"ok": True, "result": {"tabs": tabs}}, f)
             proc = self.run_hook()
-            self.hook_said("右に資料を開いた")
+            self.assertIn("資料を開いて前面に出した（タブ page-%d）" % (n + 1), self.hook_said("前面に出した"))
             self.assertEqual(self.answer_first(proc), "案A")
         self.assertEqual(self.read_log("orca").count("tab create"), 4)
+        self.assertNotIn("tab switch", self.read_log("orca"))
 
-    def test_opens_beside_this_terminal_even_if_the_inbox_is_open_by_hand(self):
-        # 手で開いた受け箱や質問の資料は、どの端末の右にあるか分からないので数えず、この端末の右に開く
+    def test_opens_from_this_terminal_even_if_the_inbox_is_open_by_hand(self):
+        # 手で開いた受け箱や質問の資料は、どこにあるか分からないので数えず、この端末から開く
         self.start()
         self.auto()
         self.orca_terminal([{"browserPageId": "inbox", "url": "http://localhost:%d/__qa/inbox" % self.port},
                             {"browserPageId": "doc", "url": "http://LOCALHOST:%d/20261208-000000-abc/" % self.port}])
         proc = self.run_hook()
-        self.assertIn("右に資料を開いた（タブ page-new）", self.hook_said("右に資料を開いた"))
+        self.assertIn("資料を開いて前面に出した（タブ page-new）", self.hook_said("前面に出した"))
         self.assertEqual(self.answer_first(proc), "案A")
+        self.assertNotIn("tab switch", self.read_log("orca"))
 
     def test_two_questions_at_once_open_one_page(self):
-        # 同じ端末から同時に 2 つ質問が来ても、右に開くのは 1 つ（もう 1 つは開いたページが移る）
+        # 同じ端末から同時に 2 つ質問が来ても、開くのは 1 つ（もう 1 つは開いたページを前面に出し、そのページが移る）
         self.start()
         self.auto()
         self.orca_terminal([])
@@ -2959,11 +2980,11 @@ class AskAlertsTest(ServeTestBase):
         out = self.ask_config("--build", "never")
         # 合言葉は ask-config が作る。一時フォルダを消した後でも止められるよう、ここで設定を取っておく
         self.addCleanup(serve.stop_ask_server, self.home, serve.load_ask_config(self.home))
-        self.assertIn("Orca の端末で質問が来たら、その端末の右に資料を開く", out.stdout)
+        self.assertIn("Orca の端末で質問が来たら、Orca のブラウザで資料を開いて前面に出す", out.stdout)
         out = self.ask_config("--orca-split", "off")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(serve.read_ask_settings(self.home)["orca_split"], "off")
-        self.assertIn("端末の右に資料を開かない（--orca-split off）", out.stdout)
+        self.assertIn("資料を開かない（--orca-split off）", out.stdout)
 
     def test_leaves_orca_alone_outside_orca(self):
         self.start()

@@ -59,7 +59,7 @@ SKILL_MD = os.path.join(SKILL_DIR, "SKILL.md")
 TEMPLATE = os.path.join(SKILL_DIR, "assets", "explanation.html")
 BUILD_PROMPT = os.path.join(SKILL_DIR, "assets", "ask", "build-prompt.md")
 SERVE_PY = os.path.abspath(__file__)
-VERSION = "1.6.1"  # 常駐の配信サーバーはこれより古い版なら起動し直す。serve.py・ask_hook.py・assets を変えたら上げる
+VERSION = "1.6.2"  # 常駐の配信サーバーはこれより古い版なら起動し直す。serve.py・ask_hook.py・assets を変えたら上げる
 ASK_CHILD_ENV = "VISUAL_EXPLAIN_ASK_CHILD"  # 配信サーバーが動かす claude -p の印。フックはこの中の質問を扱わない
 
 QA_DIR = "qa"                 # 資料フォルダの中で質問と回答を置くフォルダ。静的配信では返さない
@@ -2721,10 +2721,10 @@ def ask_config_main(args):
     print("資料: %s" % ("質問ごとに図入りの資料を作る" if conf["build"] == "always" else "作らない（選択肢のページだけ）"))
     if conf["mode"] != "off":
         print("Orca: %s" % (
-            "端末の右に資料を開かない（--orca-split off）" if conf["orca_split"] == "off" else
-            "端末の右に資料を開かない（--mode open は、開いているページがあるときだけページに出すため）" if conf["mode"] == "open" else
-            "Orca の端末で質問が来たら、その端末の右に資料を開く（その端末の右に前に開いた資料が残っていれば"
-            "開かない。--orca-split off で止める）"))
+            "資料を開かない（--orca-split off）" if conf["orca_split"] == "off" else
+            "資料を開かない（--mode open は、開いているページがあるときだけページに出すため）" if conf["mode"] == "open" else
+            "Orca の端末で質問が来たら、Orca のブラウザで資料を開いて前面に出す（その端末から前に開いた資料が"
+            "残っていれば、それを前面に出す。--orca-split off で止める）"))
     foreign = not running and conf["mode"] != "off" and ask_probe(conf) == "foreign"
     print("配信サーバー: %s" % ("動いている（%s）" % ask_base_url(conf) if running else
                                "起動できない（%s を別の配信サーバーが使っている。--port で別のポートにする）"
@@ -2784,7 +2784,7 @@ def main(argv=None):
     a.add_argument("--wait", type=parse_duration, help="ページの答えを待つ時間（既定 30m、最長 %dm）" % (ASK_WAIT_MAX // 60))
     a.add_argument("--build", choices=("always", "never"), help="質問ごとに図入りの資料を作るか（既定 always）")
     a.add_argument("--orca-split", choices=("on", "off"),
-                   help="Orca の端末で質問が来たら、その端末の右に資料を開くか（既定 on。--mode open では開かない）")
+                   help="Orca の端末で質問が来たら、Orca のブラウザで資料を開いて前面に出すか（既定 on。--mode open では開かない）")
     a.add_argument("--model", help="資料作りと質問欄の回答に使うモデル")
     a.add_argument("--allow-host", action="append", help="IP アドレス・localhost 以外で開くときのホスト名（複数可）")
     a.add_argument("--https", choices=("on", "off"), help="受け箱を Tailscale serve の HTTPS で開けるようにする（デスクトップ通知が使える）")
