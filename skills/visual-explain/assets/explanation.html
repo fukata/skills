@@ -67,6 +67,12 @@
     dl.terms dd { margin: 0; }
     .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; margin-bottom: 16px; }
     .card { min-width: 0; padding: 20px; background: #f7f9fc; border: 1px solid var(--line); border-radius: 10px; }
+    /* 1 件ずつ説明する小見出しの枠。見出しの頭の札（番号・状態）の文字で、件の区切りと種類を示す。
+       状態で色を分けるときは、枠に style="--case: #2f7d4f" のように色を渡す（札の文字は残す） */
+    .case { --case: var(--key); border: 1px solid var(--line); border-top: 6px solid var(--case); border-radius: 12px; background: #fbfcfe; padding: 0 22px 14px; margin: 28px 0; }
+    .case > h3 { display: flex; align-items: baseline; gap: 10px; margin: 0 -22px 14px; padding: 14px 22px 12px; border-bottom: 1px solid var(--line); background: #f1f5f9; border-radius: 6px 6px 0 0; font-size: 1.1rem; line-height: 1.45; }
+    .case-no { flex: none; padding: 2px 10px; border-radius: 999px; background: var(--case); color: white; font-size: .8rem; font-weight: 700; white-space: nowrap; }
+    .case > p, .case > ul, .case > ol { max-width: 45em; }
     figure { margin: 16px 0; }
     img { max-width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 8px; }
     figcaption { margin-top: 10px; }
@@ -84,7 +90,7 @@
     /* 図の文字は本文のフォントを継承させる。属性で system-ui を指定した図も日本語のフォントで描く */
     svg [font-family*="system-ui"] { font-family: var(--font); }
     summary { cursor: pointer; }
-    @media (max-width: 600px) { main { padding: 24px 12px; } section { padding: 20px 16px; } dl.terms { grid-template-columns: 1fr; } dl.terms dd { margin-bottom: 8px; } }
+    @media (max-width: 600px) { main { padding: 24px 12px; } section { padding: 20px 16px; } dl.terms { grid-template-columns: 1fr; } dl.terms dd { margin-bottom: 8px; } .case { padding: 0 14px 12px; } .case > h3 { margin: 0 -14px 12px; padding: 12px 14px; } }
     /* 印刷は A4 縦（本文の幅は約 700px）。節の枠をやめて途中で改ページできるようにし、スクロールと高さの制限を外す */
     @page { size: A4; margin: 12mm; }
     @media print {
@@ -94,11 +100,15 @@
       nav, main > nav.toc, .toolbar { display: none; }
       section > p, section > ul, section > ol, section > details, header > p { max-width: none; }
       section { border: 0; border-radius: 0; padding: 0; margin: 0 0 10mm; }
+      /* 件の枠の左右の余白は詰める（余白のぶん図が縮み、図の文字が小さくなる） */
+      .case { background: white; padding: 0 6px 8px; margin: 6mm 0; }
+      .case > h3 { margin: 0 -6px 10px; padding: 8px 6px; }
+      .case > p, .case > ul, .case > ol { max-width: none; }
       h2, h3 { break-after: avoid; }
       figure, tr, .key, .warn, .card { break-inside: avoid; }
       .scroll, pre { overflow: visible; max-height: none; }
       .diagram svg, table { min-width: 0; }
-      .key, .warn, .key::before, .warn::before, .badge, th { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .key, .warn, .key::before, .warn::before, .badge, th, .case-no, .case > h3 { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       details::details-content { content-visibility: visible; display: block; }
     }
   </style>

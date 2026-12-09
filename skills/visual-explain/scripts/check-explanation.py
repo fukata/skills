@@ -126,6 +126,9 @@ DENSE_BOX_LINES = 3     # 1 つの箱の行数がこれを超えたら詰め込�
 DENSE_BOX_CHARS = 60    # 1 つの箱の文字数（空白を除く）がこれを超えたら詰め込み
 BACKGROUND_RATIO = 0.5  # viewBox の面積に対してこの割合を超える rect は背景とみなし、詰め込みを数えない
 LIST_SECTION_ITEMS = 8  # 図の無い節で、表の行と箇条書きの合計がこれ以上なら羅列
+ITEM_TABLE_ROWS = 3       # 図より前の表で、本文の行がこれ以上あり、
+ITEM_TABLE_ROW_CHARS = 100  # 1 行の文字数（空白を除く）の平均がこれ以上なら、1 件ずつの説明を表に詰めている
+CASE_MIN_ITEMS = 3        # 枠の無い、図のある小見出し（h3）が 1 つの節にこれ以上並んだら、件の区切りが見えにくい
 # 列挙が本来の役目の節。「読者からの質問」は serve.py export が書き出す、質問と回答の記録
 LIST_EXEMPT_RE = re.compile(r"根拠|出典|参考|確認範囲|注意|読者からの質問")
 EVIDENCE_RE = re.compile(r"根拠|出典|参考|確認範囲|読者からの質問")  # 確かめたい人向けの節。用語・日程の検査から外す
@@ -183,6 +186,11 @@ class Doc(HTMLParser):
         self._code = None
         self._figure_stack = []
         self.sections = []       # h2 ごと {"heading", "line", "figures", "items", "keys"}
+        self.subsections = []    # h3 ごと {"line", "section", "figures", "in_case"}
+        self._case_depth = None  # 件の枠（class="case"）を開いたときの stack の深さ（中にいる間だけ値を持つ）
+        self.tables = []         # {"line", "section", "rows", "chars", "after_figure"}。rows は td のある行
+        self._table = None
+        self._table_depth = None
         self.context = False     # 前提の節（id="context" / class="context"）があるか
         self._context_depth = None  # 前提の節の要素を開いたときの stack の深さ（中にいる間だけ値を持つ）
         self.background = None   # 前提の節の中の背景の一覧（dl.background）の [{"dt", "dd"}]。一覧が無ければ None
@@ -252,11 +260,28 @@ class Doc(HTMLParser):
             self.figures[self._figure_stack[-1]]["caption"] = True
         if tag == "h2":
             self.sections.append({"heading": "", "line": line, "figures": 0, "items": 0, "keys": 0})
+        if "case" in classes and self._case_depth is None and tag not in VOID_TAGS:
+            self._case_depth = len(self.stack)
+        if tag == "h3" and self.sections:
+            self.subsections.append({"line": line, "section": len(self.sections) - 1, "figures": 0,
+                                     "in_case": self._case_depth is not None})
+        if tag == "table" and self._table is None and self.sections:
+            self._table = {"line": line, "section": len(self.sections) - 1, "rows": 0, "chars": 0,
+                           "after_figure": self.sections[-1]["figures"] > 0, "row_counted": False}
+            self._table_depth = len(self.stack)
+        if self._table is not None:
+            if tag == "tr":
+                self._table["row_counted"] = False
+            elif tag == "td" and not self._table["row_counted"]:
+                self._table["rows"] += 1
+                self._table["row_counted"] = True
         if self.sections:
             if "key" in classes:
                 self.sections[-1]["keys"] += 1
             if tag in ("svg", "img") and not self._in("svg"):
                 self.sections[-1]["figures"] += 1
+                if self.subsections and self.subsections[-1]["section"] == len(self.sections) - 1:
+                    self.subsections[-1]["figures"] += 1
             if (tag == "li" and not self._in("nav")) or (tag == "tr" and not self._in("thead")):
                 self.sections[-1]["items"] += 1
         block = None
@@ -290,6 +315,12 @@ class Doc(HTMLParser):
             self._context_depth = None
         if self._background_depth is not None and len(self.stack) <= self._background_depth:
             self._background_depth = None
+        if self._case_depth is not None and len(self.stack) <= self._case_depth:
+            self._case_depth = None
+        if self._table is not None and len(self.stack) <= self._table_depth:
+            del self._table["row_counted"]
+            self.tables.append(self._table)
+            self._table = None
 
     def handle_data(self, data):
         if self._in("script") or self._in("style"):
@@ -300,6 +331,8 @@ class Doc(HTMLParser):
             return
         if self._in("h2") and self.sections:
             self.sections[-1]["heading"] += data
+        if self._table is not None and self._in("td"):
+            self._table["chars"] += len(re.sub(r"\s", "", data))
         if self._background_depth is not None and self.background:
             if self._in("dt"):
                 self.background[-1]["dt"] += data
@@ -394,6 +427,20 @@ def check_structure(doc, f, fragment=False):
         if sec["figures"] and not sec["keys"] and not LIST_EXEMPT_RE.search(heading):
             f.warn("key", "「%s」の節に要点（class=\"key\"）が無い。図の前に、この図から読み取る結論を要点として置く" %
                    heading, sec["line"])
+    for t in doc.tables:
+        heading = normalize(doc.sections[t["section"]]["heading"])
+        if not t["after_figure"] and t["rows"] >= ITEM_TABLE_ROWS and t["chars"] >= ITEM_TABLE_ROW_CHARS * t["rows"] \
+                and not LIST_EXEMPT_RE.search(heading):
+            f.warn("item-table", "「%s」の節の表は、図より前にあり、1 行の説明が長い（%d 行・1 行に平均 %d 文字）。"
+                   "1 件ずつ説明しているなら、件ごとに枠（class=\"case\"）で囲んだ小見出しにして要点と図で示し、"
+                   "表は件をまたいで見比べる所だけにして図の後に置く" % (heading, t["rows"], t["chars"] // t["rows"]),
+                   t["line"])
+    for i, sec in enumerate(doc.sections):
+        bare = [h for h in doc.subsections if h["section"] == i and h["figures"] and not h["in_case"]]
+        if len(bare) >= CASE_MIN_ITEMS:
+            f.warn("case-boundary", "「%s」の節に、図のある小見出しが枠なしで %d 個並び、件の区切りが見出しの太字だけになっている。"
+                   "1 件ずつ枠（<div class=\"case\">）で囲み、見出しの頭に番号か状態の札（<span class=\"case-no\">）を付ける" %
+                   (normalize(sec["heading"]), len(bare)), bare[0]["line"])
     if not doc.context and not any(CONTEXT_HEADING_RE.match(normalize(s["heading"])) for s in doc.sections):
         f.warn("context", "前提の節（id=\"context\"）が無い。何の話か・なぜ読むのか・用語を、資料だけで読めるように書く")
     for t in doc.texts:

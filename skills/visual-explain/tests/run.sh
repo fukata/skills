@@ -92,6 +92,24 @@ mut evidence '<ul>' "<ul>$ITEMS"
 check "根拠の節は長い箇条書きでも羅列にしない" "! $C '$TMP/evidence/explanation.html' --repo '$TMP/git' --no-browser | grep -q 'list-section'"
 mut figsec   '</main>' "<section><h2>一覧</h2><figure><img src=\"images/diagram.svg\" alt=\"図\"><figcaption>図</figcaption></figure><table><tbody>$ROWS</tbody></table></section></main>"
 check "図のある節の表は羅列にしない"         "! $C '$TMP/figsec/explanation.html' --repo '$TMP/git' --no-browser | grep -q 'list-section'"
+# 実際の事故: 対応したこと・残っている課題を、1 行に長い説明を詰めた表だけで並べ、読み手が長いセルを読み比べるしかなかった
+LONG="$(printf '画面の表示を変えた経緯と、直す前と後で利用者に起きることを、この行に続けて書いている%.0s' 1 2 3)"
+LROWS="$(for i in 1 2 3; do printf '<tr><td>件%d</td><td>%s</td></tr>' "$i" "$LONG"; done)"
+mut itemtab  '</main>' "<section><h2>対応したこと</h2><table><tbody>$LROWS</tbody></table></section></main>"
+check "'itemtab' は [item-table] の警告"   "$C '$TMP/itemtab/explanation.html' --repo '$TMP/git' --no-browser | grep -q 'WARN  \[item-table\]'"
+FIG='<figure><img src="images/diagram.svg" alt="図"><figcaption>図</figcaption></figure>'
+mut itemfig  '</main>' "<section><h2>対応したこと</h2>$FIG<table><tbody>$LROWS</tbody></table></section></main>"
+check "図の後の表は [item-table] にしない" "! $C '$TMP/itemfig/explanation.html' --repo '$TMP/git' --no-browser | grep -q 'item-table'"
+SROWS="$(for i in 1 2 3; do printf '<tr><td>件%d</td><td>短い説明</td></tr>' "$i"; done)"
+mut itemshort '</main>' "<section><h2>対応したこと</h2><table><tbody>$SROWS</tbody></table></section></main>"
+check "短い行の表は [item-table] にしない" "! $C '$TMP/itemshort/explanation.html' --repo '$TMP/git' --no-browser | grep -q 'item-table'"
+# 実際の事故: 件ごとに図を付けた小見出しを並べたが、区切りが見出しの太字だけで、どこで次の件に移ったか分からなかった
+CASES="$(for i in 1 2 3; do printf '<h3>件%d</h3>%s' "$i" "$FIG"; done)"
+mut casebd   '</main>' "<section><h2>対応したこと</h2>$CASES</section></main>"
+check "'casebd' は [case-boundary] の警告"  "$C '$TMP/casebd/explanation.html' --repo '$TMP/git' --no-browser | grep -q 'WARN  \[case-boundary\]'"
+WRAPPED="$(for i in 1 2 3; do printf '<div class="case"><h3><span class="case-no">対応 %d</span>件%d</h3>%s</div>' "$i" "$i" "$FIG"; done)"
+mut casein   '</main>' "<section><h2>対応したこと</h2>$WRAPPED</section></main>"
+check "枠で囲んだ件は [case-boundary] にしない" "! $C '$TMP/casein/explanation.html' --repo '$TMP/git' --no-browser | grep -q 'case-boundary'"
 mut mdpre    '<h2>根拠</h2>' '<h2>根拠</h2><pre>**a** と `b`</pre>'
 check "pre の中の Markdown の記法はエラーにしない" "$C '$TMP/mdpre/explanation.html' --repo '$TMP/git' --no-browser | grep -q 'errors=0'"
 mut bgctx   '<section id="context">
